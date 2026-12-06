@@ -15,8 +15,10 @@ import datetime
 import json
 import logging
 import re
+import shutil
 import socket
 import threading
+from pathlib import Path
 import time
 import traceback
 import uuid
@@ -25,11 +27,11 @@ from typing import Optional
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import audio, captions, engines, extras, profiles, pron, safecheck, settings, setup_runner, sysinfo, textproc, updater
+from . import audio, captions, clipsheet, engines, extras, profiles, pron, safecheck, settings, setup_runner, sysinfo, textproc, updater
 from .engines.base import EngineError
 from .paths import ASSETS, DATA, DATA_SHARED, ROOT, SESSIONS, STATIC, installed_copy, log_dir, new_out_dir, out_root, version
 
@@ -199,6 +201,9 @@ def assemble(s, eng):
     if not parts:
         raise EngineError("There is no audio to join.")
     full = audio.resample(np.concatenate(parts), sr, audio.TARGET_SR)
+    if s.get("edge_ms"):                 # clip sheets: silence at each end, as the course asks
+        edge = audio.silence(s["edge_ms"], audio.TARGET_SR)
+        full = np.concatenate([edge, full, edge])
     full, info = audio.normalize(full, audio.TARGET_SR)
     if not s.get("out_dir"):
         s["out_dir"] = str(new_out_dir())
@@ -213,7 +218,7 @@ def assemble(s, eng):
     mp3 = None
     if s.get("mp3") and audio.mp3_available():
         mp3 = out / f"{stem}.mp3"
-        audio.write_mp3(mp3, full, audio.TARGET_SR)
+        audio.write_mp3(mp3, full, audio.TARGET_SR, kbps=s.get("mp3_kbps", 192))
     duration = full.size / audio.TARGET_SR
     srt, srt_words, cap_note = write_captions(groups, out, stem, duration)
     s["final"] = {"wav": str(wav), "mp3": str(mp3) if mp3 else None, "name": wav.name,
@@ -368,8 +373,10 @@ def run_job(job, s, eng, targets, variation):
         busy.release()
 
 
-def run_batch(job, sessions, eng):
-    """Several episodes one after another. Local engines only (checked before this starts)."""
+def run_batch(job, sessions, eng, on_done=None):
+    """Several episodes (or clips) one after another. Local engines only (checked before this starts).
+    on_done(session, final) may return extra fields for that item's result."""
+    noun = job.get("noun", "episode")
     try:
         for n, s in enumerate(sessions):
             res = job["results"][n]
@@ -382,12 +389,14 @@ def run_batch(job, sessions, eng):
                 res.update(state="done", id=s["id"], wav=f.get("wav"), mp3=f.get("mp3"), srt=f.get("srt"),
                            duration=f.get("duration"), delivery=s.get("delivery"),
                            note=f"{len(failed)} sentence(s) failed" if failed else "")
+                if on_done:
+                    res.update(on_done(s, f) or {})
             except Exception as e:
                 res.update(state="error", error=record_failure(s, e))
             job["done"] = n + 1
         bad = sum(1 for r in job["results"] if r["state"] == "error")
         job.update(status="done", session=None,
-                   message=f"Finished. {bad} of {len(sessions)} episode(s) failed." if bad else f"All {len(sessions)} episodes are done.")
+                   message=f"Finished. {bad} of {len(sessions)} {noun}(s) failed." if bad else f"All {len(sessions)} {noun}s are done.")
     except Exception as e:
         log.error("Batch stopped\n%s", traceback.format_exc())
         job.update(status="error", error=f"{type(e).__name__}: {e}")
@@ -450,6 +459,23 @@ class BatchBody(BaseModel):
     params: dict = {}
     episodes: list[str] = []        # empty = every episode in the file
     deliver: bool = True
+
+
+class ClipPreviewBody(BaseModel):
+    text: str
+
+
+class ClipBody(BaseModel):
+    text: str                        # a clip sheet: one row per audio file
+    engine: str
+    voice: str
+    rate: float = 1.0
+    pause_ms: int = 700
+    gap_ms: int = 150
+    params: dict = {}
+    out_dir: str = ""              # the folder the files are saved in (absolute path); empty = C:\\Temp
+    overwrite: bool = False        # never replace a file unless this is set
+    mp3: bool = True
 
 
 class EstimateBody(BaseModel):
@@ -700,6 +726,84 @@ def generate_all(b: BatchBody):
     jobs[job["id"]] = job
     threading.Thread(target=run_batch, args=(job, sessions, eng), daemon=True).start()
     return job
+
+
+@app.post("/api/clips/preview")
+def clips_preview(b: ClipPreviewBody):
+    """Read a clip sheet and say what it holds, without generating anything."""
+    res = clipsheet.parse(b.text)
+    res["clips"] = [{k: c[k] for k in ("row", "file", "when", "words")} | {"start": c["text"][:60]}
+                    for c in res["clips"]]
+    return res
+
+
+@app.post("/api/clips/generate")
+def clips_generate(b: ClipBody):
+    """Every clip in a sheet: one MP3 per row, named by its first column. Local engines only."""
+    try:
+        eng = engines.get(b.engine)
+    except EngineError as e:
+        fail(400, str(e))
+    if eng.kind != "local":
+        fail(400, "Clip sheets run on the engines that run on this PC. Cloud voices are made one request per click.")
+    usable(eng)
+    if setup_runner.S["running"]:
+        fail(409, "Engines are being downloaded. Local engines are available again when that finishes.")
+    res = clipsheet.parse(b.text)
+    hard = [p for p in res["problems"] if "sheet says" not in p]
+    if hard:
+        fail(400, "The sheet has problems: " + " ".join(hard[:5]))
+    clips = res["clips"]
+    if not clips:
+        fail(400, "No clips found. Use one row per clip, with a file name, the kind and the text.")
+    if len(clips) > 300:
+        fail(400, "More than 300 clips in one go. Split the sheet and run it in parts.")
+    out = Path(b.out_dir.strip()) if b.out_dir.strip() else out_root() / f"Clips_{time.strftime('%Y%m%d-%H%M%S')}"
+    if not out.is_absolute():
+        fail(400, "Choose a full folder path, for example C:\\Users\\Name\\Voice clips.")
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        probe = out / ".vs_write_test"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+    except OSError as e:
+        fail(400, f"That folder cannot be written to: {e}")
+    existing = [c["file"] + ".mp3" for c in clips if (out / (c["file"] + ".mp3")).exists()]
+    if existing and not b.overwrite:
+        fail(409, f"{len(existing)} file(s) already in that folder, for example {existing[0]}. "
+                  "Choose another folder, or allow overwrite.")
+    vlabel, ref = resolve_voice(eng, b.voice)
+    sessions = []
+    for c in clips:
+        s = new_session(eng, b, c["text"], c["file"], vlabel, ref, False, "", "version")
+        s.update(mp3=True, mp3_kbps=64, edge_ms=500, clip=c["file"])
+        s["out_dir"] = str(sdir(s["id"]))
+        sessions.append(s)
+    if not busy.acquire(blocking=False):
+        fail(409, "A generation is already running. Wait for it to finish.")
+    job = {"id": uuid.uuid4().hex[:12], "kind": "batch", "noun": "clip", "status": "running",
+           "total": len(sessions), "done": 0, "current": None, "message": "Starting", "error": None,
+           "session": None, "folder": str(out), "warnings": [p for p in res["problems"] if "sheet says" in p],
+           "results": [{"episode": c["file"], "title": c["when"], "state": "pending"} for c in clips]}
+    jobs[job["id"]] = job
+
+    def place(s, f):
+        src = f.get("mp3")
+        if not src:
+            return {"note": "MP3 could not be made (the MP3 encoder is missing); WAV kept"}
+        dest = out / (s["clip"] + ".mp3")
+        shutil.move(src, dest)
+        return {"wav": str(dest)}
+
+    threading.Thread(target=run_batch, args=(job, sessions, eng, place), daemon=True).start()
+    return job
+
+
+@app.get("/api/clips/sample")
+def clips_sample():
+    """A short sample sheet in the right format, for people starting a new script."""
+    return Response(content=clipsheet.SAMPLE.encode("utf-8-sig"), media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="sample-clip-sheet.csv"'})
 
 
 @app.post("/api/estimate")

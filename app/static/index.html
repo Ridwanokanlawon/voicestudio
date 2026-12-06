@@ -79,6 +79,8 @@
         <button id="genBtn" class="btn primary">Generate</button>
       </div>
       <button id="allBtn" class="btn wide-btn" type="button" hidden>Generate all episodes</button>
+      <button id="clipsBtn" class="btn wide-btn" type="button" hidden>Generate all clips</button>
+      <p class="hint" id="clipsHint" hidden>A clip sheet has one row per audio file. Columns: file (the name, saved as file.mp3), when (Narration, Question, After the safe choice or After a wrong choice), text (what to say) and words (optional). Each file is 0.5 seconds of silence, the speech, then 0.5 seconds of silence, mono MP3 at 64 kbps. A course document copied as it is also works. <a href="/api/clips/sample" download="sample-clip-sheet.csv">Download a sample script</a></p>
       <p class="hint" id="cloudNote" hidden></p>
       <div id="progress" class="progress" hidden><div class="bar"><i id="barFill"></i></div><span id="progText"></span></div>
       <div id="previewBox" class="preview" hidden><span>Preview</span><audio id="previewAudio" controls></audio></div>

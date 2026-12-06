@@ -129,8 +129,57 @@ function syncControls() {
   $("cmpBtn").disabled = !!S.job;
   const all = $("allBtn"); all.hidden = !(S.episodes.length > 1 && !cloud);
   all.textContent = `Generate all ${S.episodes.length} episodes`; all.disabled = !usable || !!S.job;
+  const nClips = countClips($("script").value);
+  const cb = $("clipsBtn"); cb.hidden = nClips < 2 || cloud; $("clipsHint").hidden = cb.hidden;
+  cb.textContent = `Generate all ${nClips} clips`; cb.disabled = !usable || !!S.job;
   runCheck();
 }
+
+/* ---------- clip sheets: one file per row, named by its first column (local engines) ---------- */
+function countClips(text) {
+  const lines = text.replace(/\r/g, "").split("\n");
+  const ids = lines.filter((l) => /^\s*[A-Za-z]+-[A-Za-z0-9]+-\d+(\t|\s*$)/.test(l)).length;
+  if (ids) return ids;
+  return /^file[,\t]/i.test(lines[0] || "") ? lines.slice(1).filter((l) => l.trim()).length : 0;
+}
+$("clipsBtn").onclick = async () => {
+  const e = currentEngine(); if (!e || S.job || e.kind === "cloud") return;
+  showError("");
+  const text = $("script").value;
+  let pv;
+  try { pv = await api("/api/clips/preview", { body: { text } }); } catch (x) { return showError(x.message); }
+  const hard = pv.problems.filter((p) => !p.includes("sheet says"));
+  if (hard.length) return showError(hard.slice(0, 3).join(" "));
+  const warn = pv.problems.filter((p) => p.includes("sheet says"));
+  const folder = prompt(`Save ${pv.clips.length} clips (about ${pv.minutes} minutes of speech) to which folder?\n` +
+    "Type a full path, for example C:\\Users\\Name\\Voice clips. Leave it empty for C:\\Temp.", store.get("vs-clips-dir") || "");
+  if (folder === null) return;
+  const out = folder.trim();
+  if (out) store.set("vs-clips-dir", out);
+  const more = warn.length ? `\nWord-count warnings: ${warn.slice(0, 3).join(" ")}` : "";
+  if (!confirm(`Generate ${pv.clips.length} clips with ${e.name}, one after another. A file that already exists in that folder is not replaced.${more}`)) return;
+  try {
+    const job = await api("/api/clips/generate", { body: { text, engine: e.id, voice: S.voice[e.id], rate: +$("rate").value,
+      pause_ms: +$("pause").value, gap_ms: +$("gap").value, params: paramValues(e), out_dir: out, overwrite: false, mp3: true } });
+    S.job = job.id; syncControls(); $("progress").hidden = false;
+    const tick = async () => {
+      let j; try { j = await api("/api/jobs/" + job.id); } catch (x) { j = { status: "error", error: x.message, total: 1, done: 0, results: [] }; }
+      $("barFill").style.width = `${Math.round(100 * (j.done || 0) / Math.max(1, j.total))}%`;
+      $("progText").textContent = j.message || "";
+      const box = $("batchBox"); box.hidden = false; box.replaceChildren();
+      box.append(el("div", { class: "b-row" }, el("b", { text: "Folder" }), el("span", { text: j.folder || "" })));
+      for (const r of j.results || []) {
+        const line = r.state === "done" ? (r.wav || "") + (r.note ? `  |  ${r.note}` : "")
+          : r.state === "error" ? r.error : r.state === "working" ? "Working" : "Waiting";
+        box.append(el("div", { class: "b-row" + (r.state === "error" ? " bad" : "") }, el("b", { text: r.episode }), el("span", { text: line })));
+      }
+      if (j.status === "running") return setTimeout(tick, 700);
+      S.job = null; $("progress").hidden = true; syncControls(); refresh().catch(() => {});
+      showError(j.status === "error" ? j.error : (j.message && !j.message.startsWith("All ") ? j.message : ""));
+    };
+    tick();
+  } catch (x) { showError(x.message); }
+};
 for (const [id, out, unit] of [["rate", "rateOut", "%"], ["pause", "pauseOut", " ms"], ["gap", "gapOut", " ms"]]) {
   $(id).oninput = () => { $(out).textContent = (id === "rate" ? Math.round($(id).value * 100) : $(id).value) + unit; runEstimate(); };
 }
@@ -232,7 +281,7 @@ function renderWarnings(box, warnings, heading) {
         (w.level === "note" ? " (already described, low risk)" : "") }), q, el("span", { text: w.suggestion })));
   }
 }
-$("script").addEventListener("input", runCheck);
+$("script").addEventListener("input", () => syncControls());
 
 /* ---------- estimated length and target ---------- */
 let estTimer = null;

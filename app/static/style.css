@@ -24,7 +24,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .brand small { color: var(--muted); font-weight: 400; font-size: 12px; }
 .top-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
-main { max-width: 1280px; margin: 0 auto; padding: 20px 24px 60px; display: grid; gap: 18px; }
+main { max-width: 1920px; margin: 0 auto; padding: 20px 24px 60px; display: grid; gap: 18px; }
 .grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr); gap: 18px; align-items: start; }
 @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; }
