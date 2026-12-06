@@ -930,8 +930,7 @@ async function refresh() {
   try {
     await refresh();
     if (S.preset) applyPreset(S.preset, true);
-    const e = currentEngine();
-    if (e && e.kind === "local" && e.status.state === "idle") activate(e.id);
+    // A local voice loads on the first Generate (server ensure_loaded), not when the window opens.
   } catch (e) { showError(S.reach ? e.message : UNREACHABLE); }
   loadHistory().catch(() => {});
   try {                                    // an older server has no Engines screen: that is not "cannot reach"
