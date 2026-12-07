@@ -12,3 +12,4 @@ pyloudnorm
 librosa
 azure-cognitiveservices-speech
 pywebview
+openpyxl

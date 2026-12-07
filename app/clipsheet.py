@@ -31,7 +31,7 @@ def _table(lines):
     for i, r in enumerate(rows, start=2):
         r = {(k or "").strip().lower(): (v or "").strip() for k, v in r.items()}
         clips.append({"row": i, "file": r.get("file", ""), "when": r.get("when", ""),
-                      "text": r.get("text", ""),
+                      "text": r.get("text", ""), "voice": r.get("voice", ""),
                       "expected": int(r["words"]) if r.get("words", "").isdigit() else None})
     return clips
 
@@ -43,7 +43,7 @@ def _layout(lines):
         line = raw.strip()
         head, _, rest = line.partition("\t")
         if ID_RE.match(head.strip()):              # 'ph-1-1<TAB>Narration' on one line, or the id alone
-            cur = {"row": n, "file": head.strip(), "when": rest.strip(), "text": "", "expected": None}
+            cur = {"row": n, "file": head.strip(), "when": rest.strip(), "text": "", "voice": "", "expected": None}
             clips.append(cur)
             expect_when = not rest.strip()
             continue
@@ -75,6 +75,7 @@ def parse(text: str) -> dict:
     seen = set()
     for c in clips:
         c["file"] = c["file"].strip()
+        c["voice"] = (c.get("voice") or "").strip()
         c["words"] = words(c["text"])
         where = f"{c['file'] or 'row ' + str(c['row'])}"
         if not c["file"]:
@@ -94,6 +95,41 @@ def parse(text: str) -> dict:
     total = sum(c["words"] for c in clips)
     return {"format": fmt, "clips": clips, "problems": problems, "words": total,
             "minutes": round(total / WPM, 1)}
+
+
+def xlsx_to_csv(data: bytes) -> str:
+    """The first sheet of an .xlsx file as CSV text, so the table reader can take it.
+    The first row must be the header. Needs the openpyxl package."""
+    try:
+        import openpyxl
+    except ImportError:
+        raise ValueError("Reading .xlsx files needs the openpyxl package. Save the sheet as CSV instead, "
+                         "or ask for openpyxl to be installed.")
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        rows = list(wb[wb.sheetnames[0]].iter_rows(values_only=True))
+    except Exception:
+        raise ValueError("Could not read that .xlsx file.")
+    out = io.StringIO()
+    w = csv.writer(out, lineterminator="\n")
+    for row in rows:
+        cells = []
+        for v in row:
+            if v is None:
+                cells.append("")
+            elif isinstance(v, float) and v.is_integer():
+                cells.append(str(int(v)))
+            else:
+                cells.append(str(v).replace("\r", " ").replace("\n", " ").strip())
+        if any(c for c in cells):
+            w.writerow(cells)
+    text = out.getvalue()
+    if not text.strip():
+        raise ValueError("The first sheet of that workbook is empty.")
+    if not text.split("\n", 1)[0].lower().startswith("file,"):
+        raise ValueError("The first row of the first sheet must be the header: file, when, text, words "
+                         "(and optionally voice). Its first cell must be file.")
+    return text
 
 
 def is_sheet(text: str) -> bool:

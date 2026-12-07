@@ -131,6 +131,7 @@ function syncControls() {
   all.textContent = `Generate all ${S.episodes.length} episodes`; all.disabled = !usable || !!S.job;
   const nClips = countClips($("script").value);
   const cb = $("clipsBtn"); cb.hidden = nClips < 2 || cloud; $("clipsHint").hidden = cb.hidden;
+  $("clipsOpts").hidden = cb.hidden;
   cb.textContent = `Generate all ${nClips} clips`; cb.disabled = !usable || !!S.job;
   runCheck();
 }
@@ -156,11 +157,16 @@ $("clipsBtn").onclick = async () => {
   if (folder === null) return;
   const out = folder.trim();
   if (out) store.set("vs-clips-dir", out);
+  const only = $("clipsOnly").value.split(",").map((x) => x.trim()).filter(Boolean);
+  const subs = $("clipsSubs").checked;
   const more = warn.length ? `\nWord-count warnings: ${warn.slice(0, 3).join(" ")}` : "";
-  if (!confirm(`Generate ${pv.clips.length} clips with ${e.name}, one after another. A file that already exists in that folder is not replaced.${more}`)) return;
+  const what = only.length ? `Re-record ${only.length} clip(s): ${only.join(", ")}. Their existing files in that folder are replaced.`
+    : `Generate ${pv.clips.length} clips with ${e.name}, one after another. A file that already exists in that folder is not replaced.`;
+  if (!confirm(`${what}${subs ? "\nSubtitle files (.srt) are saved beside each MP3." : ""}${more}`)) return;
   try {
     const job = await api("/api/clips/generate", { body: { text, engine: e.id, voice: S.voice[e.id], rate: +$("rate").value,
-      pause_ms: +$("pause").value, gap_ms: +$("gap").value, params: paramValues(e), out_dir: out, overwrite: false, mp3: true } });
+      pause_ms: +$("pause").value, gap_ms: +$("gap").value, params: paramValues(e), out_dir: out,
+      overwrite: only.length > 0, mp3: true, only, subtitles: subs } });
     S.job = job.id; syncControls(); $("progress").hidden = false;
     const tick = async () => {
       let j; try { j = await api("/api/jobs/" + job.id); } catch (x) { j = { status: "error", error: x.message, total: 1, done: 0, results: [] }; }
@@ -214,8 +220,8 @@ function loadText(text, name) {
 async function openFile(f) {
   if (!f) return;
   try {
-    if (!/\.(txt|md|docx)$/i.test(f.name)) throw new Error("Use a .txt, .md or .docx file.");
-    if (/\.docx$/i.test(f.name)) {            // Word files are unpacked by the local server
+    if (!/\.(txt|md|docx|xlsx)$/i.test(f.name)) throw new Error("Use a .txt, .md, .docx or .xlsx file.");
+    if (/\.(docx|xlsx)$/i.test(f.name)) {     // Word and Excel files are unpacked by the local server
       const buf = new Uint8Array(await f.arrayBuffer());
       let bin = ""; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
       loadText((await api("/api/parse", { body: { name: f.name, b64: btoa(bin) } })).text, f.name);

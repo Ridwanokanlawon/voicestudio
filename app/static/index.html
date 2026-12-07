@@ -33,7 +33,7 @@
           <button id="openBtn" class="btn">Open file</button>
           <button id="pasteBtn" class="btn">Paste</button>
           <button id="clearBtn" class="btn ghost">Clear</button>
-          <input id="fileIn" type="file" accept=".txt,.md,.docx" hidden>
+          <input id="fileIn" type="file" accept=".txt,.md,.docx,.xlsx" hidden>
         </div>
       </div>
       <textarea id="script" spellcheck="true" placeholder="Paste your script here (Ctrl+V), drop a file on this box, or open a .txt, .md or .docx file.&#10;&#10;Write [pause] where you want a pause."></textarea>
@@ -80,7 +80,11 @@
       </div>
       <button id="allBtn" class="btn wide-btn" type="button" hidden>Generate all episodes</button>
       <button id="clipsBtn" class="btn wide-btn" type="button" hidden>Generate all clips</button>
-      <p class="hint" id="clipsHint" hidden>A clip sheet has one row per audio file. Columns: file (the name, saved as file.mp3), when (Narration, Question, After the safe choice or After a wrong choice), text (what to say) and words (optional). Each file is 0.5 seconds of silence, the speech, then 0.5 seconds of silence, mono MP3 at 64 kbps. A course document copied as it is also works. <a href="/api/clips/sample" download="sample-clip-sheet.csv">Download a sample script</a></p>
+      <p class="hint" id="clipsHint" hidden>A clip sheet has one row per audio file. Columns: file (the name, saved as file.mp3), when (Narration, Question, After the safe choice or After a wrong choice), text (what to say), words (optional) and voice (optional: the voice name, for a different speaker on that row). An Excel .xlsx file works too, with the same header row. Each file is 0.5 seconds of silence, the speech, then 0.5 seconds of silence, mono MP3 at 64 kbps. A course document copied as it is also works. <a href="/api/clips/sample" download="sample-clip-sheet.csv">Download a sample script</a></p>
+      <div class="hint" id="clipsOpts" hidden>
+        <label><input id="clipsSubs" type="checkbox"> Also save a subtitle file (.srt) beside each MP3</label><br>
+        <label>Re-record only these file names (optional, separated by commas): <input id="clipsOnly" type="text" placeholder="ph-1-4, ph-1-5"></label>
+      </div>
       <p class="hint" id="cloudNote" hidden></p>
       <div id="progress" class="progress" hidden><div class="bar"><i id="barFill"></i></div><span id="progText"></span></div>
       <div id="previewBox" class="preview" hidden><span>Preview</span><audio id="previewAudio" controls></audio></div>

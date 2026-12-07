@@ -220,6 +220,10 @@ def assemble(s, eng):
         mp3 = out / f"{stem}.mp3"
         audio.write_mp3(mp3, full, audio.TARGET_SR, kbps=s.get("mp3_kbps", 192))
     duration = full.size / audio.TARGET_SR
+    if s.get("edge_ms"):             # the silence added at the start moves every caption later
+        for g in groups:
+            g["t0"] += s["edge_ms"] / 1000.0
+            g["t1"] += s["edge_ms"] / 1000.0
     srt, srt_words, cap_note = write_captions(groups, out, stem, duration)
     s["final"] = {"wav": str(wav), "mp3": str(mp3) if mp3 else None, "name": wav.name,
                   "srt": srt, "srt_words": srt_words, "captions": cap_note,
@@ -476,6 +480,8 @@ class ClipBody(BaseModel):
     out_dir: str = ""              # the folder the files are saved in (absolute path); empty = C:\\Temp
     overwrite: bool = False        # never replace a file unless this is set
     mp3: bool = True
+    only: list[str] = []           # re-record just these file names (empty = every row)
+    subtitles: bool = False        # also save a .srt subtitle file beside each MP3
 
 
 class EstimateBody(BaseModel):
@@ -604,6 +610,11 @@ def parse(b: ParseBody):
                 text = textproc.docx_to_text(raw)
             except Exception:
                 fail(400, "Could not read that .docx file.")
+        elif name.endswith(".xlsx"):
+            try:
+                text = clipsheet.xlsx_to_csv(raw)
+            except ValueError as e:
+                fail(400, str(e))
         else:
             text = raw.decode("utf-8-sig", errors="replace")
     else:
@@ -732,7 +743,7 @@ def generate_all(b: BatchBody):
 def clips_preview(b: ClipPreviewBody):
     """Read a clip sheet and say what it holds, without generating anything."""
     res = clipsheet.parse(b.text)
-    res["clips"] = [{k: c[k] for k in ("row", "file", "when", "words")} | {"start": c["text"][:60]}
+    res["clips"] = [{k: c[k] for k in ("row", "file", "when", "words", "voice")} | {"start": c["text"][:60]}
                     for c in res["clips"]]
     return res
 
@@ -756,6 +767,12 @@ def clips_generate(b: ClipBody):
     clips = res["clips"]
     if not clips:
         fail(400, "No clips found. Use one row per clip, with a file name, the kind and the text.")
+    if b.only:
+        wanted = {n.strip().lower() for n in b.only if n.strip()}
+        clips = [c for c in clips if c["file"].lower() in wanted]
+        missing = sorted(wanted - {c["file"].lower() for c in clips})
+        if missing:
+            fail(400, "No row has this file name: " + ", ".join(missing) + ". Check the spelling in the file column.")
     if len(clips) > 300:
         fail(400, "More than 300 clips in one go. Split the sheet and run it in parts.")
     out = Path(b.out_dir.strip()) if b.out_dir.strip() else out_root() / f"Clips_{time.strftime('%Y%m%d-%H%M%S')}"
@@ -768,15 +785,36 @@ def clips_generate(b: ClipBody):
         probe.unlink()
     except OSError as e:
         fail(400, f"That folder cannot be written to: {e}")
-    existing = [c["file"] + ".mp3" for c in clips if (out / (c["file"] + ".mp3")).exists()]
+    wanted_files = [c["file"] + ".mp3" for c in clips] + ([c["file"] + ".srt" for c in clips] if b.subtitles else [])
+    existing = [n for n in wanted_files if (out / n).exists()]
     if existing and not b.overwrite:
         fail(409, f"{len(existing)} file(s) already in that folder, for example {existing[0]}. "
                   "Choose another folder, or allow overwrite.")
-    vlabel, ref = resolve_voice(eng, b.voice)
+
+    # voices: the default one, or a different one named in the voice column of a row
+    def find_voice(name):
+        key = name.strip().lower()
+        return next((v for v in eng.voice_list() if v["id"].lower() == key or v["label"].lower() == key), None)
+    unknown = sorted({c["voice"] for c in clips if c["voice"] and find_voice(c["voice"]) is None})
+    if unknown:
+        fail(400, "These voice names are not in this engine's voice list: " + ", ".join(unknown) +
+                  ". Use the voice's name as the Voice list shows it, or leave the voice column empty.")
+    default_label, default_ref = resolve_voice(eng, b.voice)
+    cache = {}
+
+    def voice_for(c):
+        if not c["voice"]:
+            return b.voice, default_label, default_ref
+        v = find_voice(c["voice"])
+        if v["id"] not in cache:
+            cache[v["id"]] = resolve_voice(eng, v["id"])
+        return (v["id"],) + cache[v["id"]]
+
     sessions = []
     for c in clips:
+        vid, vlabel, ref = voice_for(c)
         s = new_session(eng, b, c["text"], c["file"], vlabel, ref, False, "", "version")
-        s.update(mp3=True, mp3_kbps=64, edge_ms=500, clip=c["file"])
+        s.update(voice=vid, mp3=True, mp3_kbps=64, edge_ms=500, clip=c["file"])
         s["out_dir"] = str(sdir(s["id"]))
         sessions.append(s)
     if not busy.acquire(blocking=False):
@@ -792,8 +830,21 @@ def clips_generate(b: ClipBody):
         if not src:
             return {"note": "MP3 could not be made (the MP3 encoder is missing); WAV kept"}
         dest = out / (s["clip"] + ".mp3")
+        if dest.exists():
+            dest.unlink()
         shutil.move(src, dest)
-        return {"wav": str(dest)}
+        extra = {}
+        if b.subtitles:
+            srt = f.get("srt")
+            if srt and Path(srt).exists():
+                sdest = out / (s["clip"] + ".srt")
+                if sdest.exists():
+                    sdest.unlink()
+                shutil.move(srt, sdest)
+                extra["srt"] = str(sdest)
+            else:
+                extra["note"] = "No subtitle timings were made for this clip"
+        return {"wav": str(dest)} | extra
 
     threading.Thread(target=run_batch, args=(job, sessions, eng, place), daemon=True).start()
     return job
