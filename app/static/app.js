@@ -221,7 +221,7 @@ function loadText(text, name) {
 async function openFile(f) {
   if (!f) return;
   try {
-    if (!/\.(txt|md|docx|xlsx)$/i.test(f.name)) throw new Error("Use a .txt, .md, .docx or .xlsx file.");
+    if (!/\.(txt|md|csv|tsv|docx|xlsx)$/i.test(f.name)) throw new Error("Use a .txt, .md, .csv, .tsv, .docx or .xlsx file.");
     if (/\.(docx|xlsx)$/i.test(f.name)) {     // Word and Excel files are unpacked by the local server
       const buf = new Uint8Array(await f.arrayBuffer());
       let bin = ""; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
