@@ -130,7 +130,7 @@ function syncControls() {
   const all = $("allBtn"); all.hidden = !(S.episodes.length > 1 && !cloud);
   all.textContent = `Generate all ${S.episodes.length} episodes`; all.disabled = !usable || !!S.job;
   const nClips = countClips($("script").value);
-  const cb = $("clipsBtn"); cb.hidden = nClips < 2 || cloud; $("clipsHint").hidden = cb.hidden;
+  const cb = $("clipsBtn"); cb.hidden = nClips < 2; $("clipsHint").hidden = cb.hidden;
   $("clipsOpts").hidden = cb.hidden;
   cb.textContent = `Generate all ${nClips} clips`; cb.disabled = !usable || !!S.job;
   runCheck();
@@ -162,7 +162,8 @@ $("clipsBtn").onclick = async () => {
   const more = warn.length ? `\nWord-count warnings: ${warn.slice(0, 3).join(" ")}` : "";
   const what = only.length ? `Re-record ${only.length} clip(s): ${only.join(", ")}. Their existing files in that folder are replaced.`
     : `Generate ${pv.clips.length} clips with ${e.name}, one after another. A file that already exists in that folder is not replaced.`;
-  if (!confirm(`${what}${subs ? "\nSubtitle files (.srt) are saved beside each MP3." : ""}${more}`)) return;
+  const billed = e.kind === "cloud" ? "\nThis is a cloud voice, so the provider bills for every character sent." : "";
+  if (!confirm(`${what}${subs ? "\nSubtitle files (.srt) are saved beside each MP3." : ""}${billed}${more}`)) return;
   try {
     const job = await api("/api/clips/generate", { body: { text, engine: e.id, voice: S.voice[e.id], rate: +$("rate").value,
       pause_ms: +$("pause").value, gap_ms: +$("gap").value, params: paramValues(e), out_dir: out,
@@ -380,7 +381,14 @@ async function generate(preview) {
     watch(job, preview);
   } catch (err) { showError(err.message); }
 }
-$("genBtn").onclick = () => generate(false);
+$("genBtn").onclick = () => {
+  const n = countClips($("script").value);
+  if (n >= 2) {   // a clip sheet: reading it whole would speak the headings and the ids
+    alert(`This is a clip sheet with ${n} rows. Use "Generate all ${n} clips" so each row becomes its own file.`);
+    return;
+  }
+  generate(false);
+};
 
 /* ---------- all episodes in a file (engines on this PC only) ---------- */
 $("allBtn").onclick = async () => {
