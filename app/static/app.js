@@ -194,6 +194,16 @@ function setSlider(id, v) { $(id).value = v; $(id).oninput(); }
 
 /* ---------- script input ---------- */
 $("openBtn").onclick = () => $("fileIn").click();
+const loadSample = async (ev) => {   // loads the sample into the box: a download link does nothing in the desktop window
+  ev.preventDefault();
+  try {
+    const r = await fetch("/api/clips/sample");
+    if (!r.ok) throw new Error("The sample could not be loaded.");
+    loadText((await r.text()).replace(/^\uFEFF/, ""), "sample");
+  } catch (e) { showError(e.message); }
+};
+$("clipsSample").onclick = loadSample;
+$("clipsSample2").onclick = loadSample;
 $("clearBtn").onclick = () => { $("script").value = ""; S.episodes = []; S.rawText = ""; S.label = "script"; $("episodeSel").hidden = true; $("episode").value = ""; episodeNote(); syncControls(); };
 function parseEpisodes(md) {
   const heads = [...md.matchAll(/^## (EP\d+) \|[ \t]*(.*?)[ \t]*$/gm)], eps = [];

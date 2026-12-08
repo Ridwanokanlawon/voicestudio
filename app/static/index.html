@@ -38,6 +38,7 @@
       </div>
       <textarea id="script" spellcheck="true" placeholder="Paste your script here (Ctrl+V), drop a file on this box, or open a .txt, .md or .docx file.&#10;&#10;Write [pause] where you want a pause."></textarea>
       <div class="meta" id="scriptMeta">0 words</div>
+      <p class="hint"><a href="#" id="clipsSample2">Load a sample clip sheet</a> to see the format for one file per row.</p>
       <div class="pair">
         <div class="field2"><label for="episode">Episode</label><input id="episode" type="text" maxlength="30" placeholder="for example EP22" autocomplete="off"></div>
         <div class="field2"><label for="target">Target length, seconds</label><input id="target" type="text" maxlength="12" placeholder="for example 45 or 40-50" autocomplete="off"></div>
@@ -80,7 +81,7 @@
       </div>
       <button id="allBtn" class="btn wide-btn" type="button" hidden>Generate all episodes</button>
       <button id="clipsBtn" class="btn wide-btn" type="button" hidden>Generate all clips</button>
-      <p class="hint" id="clipsHint" hidden>A clip sheet has one row per audio file. Columns: file (the name, saved as file.mp3), when (Narration, Question, After the safe choice or After a wrong choice), text (what to say), words (optional) and voice (optional: the voice name, for a different speaker on that row). An Excel .xlsx file works too, with the same header row. Each file is 0.5 seconds of silence, the speech, then 0.5 seconds of silence, mono MP3 at 64 kbps. A course document copied as it is also works. <a href="/api/clips/sample" download="sample-clip-sheet.csv">Download a sample script</a></p>
+      <p class="hint" id="clipsHint" hidden>A clip sheet has one row per audio file. Columns: file (the name, saved as file.mp3), when (Narration, Question, After the safe choice or After a wrong choice), text (what to say), words (optional) and voice (optional: the voice name, for a different speaker on that row). An Excel .xlsx file works too, with the same header row. Each file is 0.5 seconds of silence, the speech, then 0.5 seconds of silence, mono MP3 at 64 kbps. A course document copied as it is also works. <a href="#" id="clipsSample">Load a sample script</a></p>
       <div class="hint" id="clipsOpts" hidden>
         <label><input id="clipsSubs" type="checkbox"> Also save a subtitle file (.srt) beside each MP3</label><br>
         <label>Re-record only these file names (optional, separated by commas): <input id="clipsOnly" type="text" placeholder="ph-1-4, ph-1-5"></label>
