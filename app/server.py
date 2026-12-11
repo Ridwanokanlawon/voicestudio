@@ -775,7 +775,12 @@ def clips_generate(b: ClipBody):
             fail(400, "No row has this file name: " + ", ".join(missing) + ". Check the spelling in the file column.")
     if len(clips) > 300:
         fail(400, "More than 300 clips in one go. Split the sheet and run it in parts.")
-    out = Path(b.out_dir.strip()) if b.out_dir.strip() else out_root() / f"Clips_{time.strftime('%Y%m%d-%H%M%S')}"
+    def slug(s):   # a title part safe for a folder name: letters, digits and dashes only
+        return re.sub(r"[^A-Za-z0-9]+", "-", s).strip("-")[:30] or "x"
+    voice_name = next((v["label"] for v in eng.voice_list() if v["id"] == b.voice), b.voice)
+    multi = any(c["voice"] and c["voice"].lower() != voice_name.lower() for c in clips)
+    title = f"Clips_{slug(eng.name)}_{slug(voice_name)}" + ("_multi-voice" if multi else "")
+    out = Path(b.out_dir.strip()) if b.out_dir.strip() else out_root() / f"{title}_{time.strftime('%Y%m%d-%H%M%S')}"
     if not out.is_absolute():
         fail(400, "Choose a full folder path, for example C:\\Users\\Name\\Voice clips.")
     try:
