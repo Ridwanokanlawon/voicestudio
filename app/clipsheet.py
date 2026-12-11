@@ -30,6 +30,8 @@ def _table(lines):
     clips = []
     for i, r in enumerate(rows, start=2):
         r = {(k or "").strip().lower(): (v or "").strip() for k, v in r.items()}
+        if r.get("file", "").lower() == "file":   # a header line repeated inside the sheet: not a clip, never spoken
+            continue
         clips.append({"row": i, "file": r.get("file", ""), "when": r.get("when", ""),
                       "text": r.get("text", ""), "voice": r.get("voice", ""),
                       "expected": int(r["words"]) if r.get("words", "").isdigit() else None})

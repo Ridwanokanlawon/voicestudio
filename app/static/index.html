@@ -46,6 +46,10 @@
       <p class="hint" id="episodeNote"></p>
       <div id="estimate" class="estimate" hidden><span id="estText"></span><button id="estApply" class="btn small" type="button" hidden></button></div>
       <div id="safe" class="safe" hidden></div>
+      <div id="progress" class="progress" hidden><div class="bar"><i id="barFill"></i></div><span id="progText"></span></div>
+      <div id="previewBox" class="preview" hidden><span>Preview</span><audio id="previewAudio" controls></audio></div>
+      <p id="formError" class="error" hidden></p>
+      <div id="batchBox" class="batch" hidden></div>
     </div>
 
     <div class="card" id="voiceCard">
@@ -87,10 +91,6 @@
         <label>Re-record only these file names (optional, separated by commas): <input id="clipsOnly" type="text" placeholder="ph-1-4, ph-1-5"></label>
       </div>
       <p class="hint" id="cloudNote" hidden></p>
-      <div id="progress" class="progress" hidden><div class="bar"><i id="barFill"></i></div><span id="progText"></span></div>
-      <div id="previewBox" class="preview" hidden><span>Preview</span><audio id="previewAudio" controls></audio></div>
-      <p id="formError" class="error" hidden></p>
-      <div id="batchBox" class="batch" hidden></div>
     </div>
   </section>
 

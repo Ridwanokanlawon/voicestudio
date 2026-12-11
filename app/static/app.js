@@ -129,19 +129,41 @@ function syncControls() {
   $("cmpBtn").disabled = !!S.job;
   const all = $("allBtn"); all.hidden = !(S.episodes.length > 1 && !cloud);
   all.textContent = `Generate all ${S.episodes.length} episodes`; all.disabled = !usable || !!S.job;
-  const nClips = countClips($("script").value);
+  const info = clipRows($("script").value), nClips = countClips($("script").value);
   const cb = $("clipsBtn"); cb.hidden = nClips < 2; $("clipsHint").hidden = cb.hidden;
   $("clipsOpts").hidden = cb.hidden;
-  cb.textContent = `Generate all ${nClips} clips`; cb.disabled = !usable || !!S.job;
+  cb.textContent = `Generate all ${nClips} clips`;
+  cb.disabled = !usable || !!S.job || info.dupes.length > 0;
+  cb.title = info.dupes.length ? `Repeated file names: ${info.dupes.join(", ")}. Remove the repeats first.` : "";
   runCheck();
 }
 
 /* ---------- clip sheets: one file per row, named by its first column (local engines) ---------- */
+/* The file names of a clip sheet, one per row. Header rows are skipped wherever they appear,
+   and both comma and tab rows count. Repeated names are returned in dupes. */
+function clipRows(text) {
+  const ids = [];
+  for (const l of text.replace(/\r/g, "").split("\n")) {
+    if (/^\s*file[,\t]/i.test(l)) continue;
+    const m = l.match(/^\s*([A-Za-z0-9][A-Za-z0-9_-]*)(?=[,\t]|\s*$)/);
+    if (m && /-/.test(m[1]) && /\d/.test(m[1])) ids.push(m[1]);
+  }
+  const seen = new Map();
+  for (const id of ids) seen.set(id.toLowerCase(), (seen.get(id.toLowerCase()) || 0) + 1);
+  const dupes = [...seen].filter(([, n]) => n > 1).map(([id]) => id);
+  return { ids, dupes };
+}
 function countClips(text) {
-  const lines = text.replace(/\r/g, "").split("\n");
-  const ids = lines.filter((l) => /^\s*[A-Za-z]+-[A-Za-z0-9]+-\d+(\t|\s*$)/.test(l)).length;
-  if (ids) return ids;
-  return /^file[,\t]/i.test(lines[0] || "") ? lines.slice(1).filter((l) => l.trim()).length : 0;
+  const r = clipRows(text);
+  return r.ids.length === 0 ? 0 : new Set(r.ids.map((x) => x.toLowerCase())).size;
+}
+/* The note added to the script's word line when the text is a clip sheet. */
+function sheetNote(text) {
+  const n = countClips(text);
+  if (n < 2) return "";
+  const { dupes } = clipRows(text);
+  const head = `. Clip sheet: ${n} clips, one file each. The header row is not read aloud`;
+  return dupes.length ? `${head}. Repeated file names: ${dupes.slice(0, 5).join(", ")}. Remove the repeats before generating.` : `${head}.`;
 }
 $("clipsBtn").onclick = async () => {
   const e = currentEngine(); if (!e || S.job || e.kind === "cloud") return;
@@ -275,7 +297,7 @@ async function doCheck() {
   try {
     const r = await api("/api/check", { body: { text } });
     lastCheck = r;
-    $("scriptMeta").textContent = `${r.words} words, ${r.sentences} sentences, ${r.pauses} pause${r.pauses === 1 ? "" : "s"}`;
+    $("scriptMeta").textContent = `${r.words} words, ${r.sentences} sentences, ${r.pauses} pause${r.pauses === 1 ? "" : "s"}` + sheetNote(text);
     runEstimate();
     const cloud = currentEngine() && currentEngine().kind === "cloud";
     renderWarnings($("safe"), r.warnings, cloud
