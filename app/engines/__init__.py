@@ -42,22 +42,41 @@ def get(engine_id: str) -> Engine:
     return _engines[engine_id]
 
 
+_recent: list = []      # the local engines used most recently, newest first (at most two stay loaded)
+KEEP_LOADED = 2
+
+
+def _unload(e: Engine):
+    try:
+        e.unload()
+    except Exception:
+        log.exception("Could not unload %s", e.id)
+
+
 def ensure_loaded(eng: Engine):
-    """Make this the one loaded local engine: unload the others first."""
+    """Make this engine ready. The two most recently used local engines stay loaded, so switching
+    between them does not reload; any other local engine is unloaded. If the new load is refused
+    for lack of memory, the older one is unloaded and the load is tried again."""
+    global _recent
     if eng.kind != "local":
         return
     with _load_lock:
+        keep = [eng] + [e for e in _recent if e is not eng][:KEEP_LOADED - 1]
         for other in all_engines():
-            if other is not eng and other.kind == "local":
-                try:
-                    other.unload()
-                except Exception:
-                    log.exception("Could not unload %s", other.id)
+            if other.kind == "local" and other not in keep:
+                _unload(other)
         if eng.status()["state"] != "ready":
             log.info("Loading engine %s", eng.id)
             eng.load()
+            if eng.status()["state"] != "ready":          # usually not enough memory for two
+                for older in keep[1:]:
+                    _unload(older)
+                keep = [eng]
+                log.info("Retrying %s with only this engine loaded", eng.id)
+                eng.load()
         st = eng.status()
         log.info("Engine %s: %s", eng.id, st)
+        _recent = [e for e in keep if e.status()["state"] == "ready"] or [eng]
         if st["state"] != "ready":
             raise EngineError(f"{eng.name} is not ready: {st['detail']}")
 
