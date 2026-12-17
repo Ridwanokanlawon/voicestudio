@@ -159,6 +159,15 @@
     </div>
     <p id="azMsg" class="hint"></p>
 
+    <h3>Claude</h3>
+    <p class="hint">Lets Claude Desktop start voiceovers and check clips in this app. Voice Studio must be open while Claude uses it. Restart Claude Desktop after connecting or disconnecting.</p>
+    <p id="mcpState" class="hint">Checking</p>
+    <div class="row">
+      <button type="button" id="mcpConnect" class="btn primary">Connect to Claude</button>
+      <button type="button" id="mcpDisconnect" class="btn ghost" hidden>Disconnect</button>
+    </div>
+    <p id="mcpMsg" class="hint"></p>
+
     <h3>Updates</h3>
     <p class="hint">Updates come from GitHub Releases of the repository below. Only the app's code is replaced. Your models, history, settings and scripts are left alone, and the replaced files are backed up first.</p>
     <div class="field"><label for="upRepo">Repository</label><input id="upRepo" type="text" placeholder="owner/repository"></div>

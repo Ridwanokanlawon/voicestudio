@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "voicestudio": {
+      "command": "C:\\Users\\Ridwan\\AppData\\Local\\VoiceStudio\\runtime\\Scripts\\python.exe",
+      "args": [
+        "-I",
+        "C:\\Users\\Ridwan\\AppData\\Local\\VoiceStudio\\tools\\voicestudio_mcp.py"
+      ]
+    }
+  }
+}

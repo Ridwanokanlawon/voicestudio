@@ -645,7 +645,32 @@ async function loadHistory() {
 }
 
 /* ---------- settings ---------- */
-function openSettings(tab) { showTab(tab || "general"); renderVoiceToggles(); renderPron(S.pron); $("chunksDir").value = S.chunksDir; $("settingsDlg").showModal(); }
+function openSettings(tab) { showTab(tab || "general"); renderVoiceToggles(); renderPron(S.pron); $("chunksDir").value = S.chunksDir; loadMcp(); $("settingsDlg").showModal(); }
+
+// Claude Desktop connection (Settings, General)
+const mcpMsg = (t) => { $("mcpMsg").textContent = t; };
+function drawMcp(s) {
+  $("mcpConnect").hidden = false;
+  $("mcpDisconnect").hidden = !s.connected;
+  if (!s.readable) { $("mcpState").textContent = "Claude's settings file cannot be read, so it was left alone."; $("mcpConnect").hidden = true; }
+  else if (s.connected) $("mcpState").textContent = "Connected to Claude Desktop.";
+  else if (s.needs_update) $("mcpState").textContent = "Connected, but to an older copy of Voice Studio. Connect again to fix it.";
+  else $("mcpState").textContent = "Not connected yet.";
+  $("mcpConnect").textContent = s.connected ? "Reconnect" : "Connect to Claude";
+}
+async function loadMcp() {
+  try { drawMcp(await api("/api/mcp")); } catch (e) { $("mcpState").textContent = e.message; }
+}
+$("mcpConnect").onclick = async () => {
+  mcpMsg("Connecting");
+  try { const r = await api("/api/mcp/connect", { body: {} }); drawMcp(r); mcpMsg(r.message); }
+  catch (e) { mcpMsg(e.message); }
+};
+$("mcpDisconnect").onclick = async () => {
+  if (!confirm("Disconnect Claude Desktop from Voice Studio? Claude will no longer be able to use it until you connect again.")) return;
+  try { const r = await api("/api/mcp/disconnect", { method: "POST" }); drawMcp(r); mcpMsg(r.message); }
+  catch (e) { mcpMsg(e.message); }
+};
 $("settingsBtn").onclick = () => openSettings();
 function showTab(name) {
   document.querySelectorAll("#settingsDlg .tab").forEach((t) => t.classList.toggle("sel", t.dataset.tab === name));

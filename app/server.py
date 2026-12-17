@@ -1289,6 +1289,31 @@ def update_apply():
         fail(400, str(e))
 
 
+@app.get("/api/mcp")
+def mcp_status():
+    """Is Claude Desktop connected to this copy of Voice Studio?"""
+    from . import mcpconnect
+    return mcpconnect.status()
+
+
+@app.post("/api/mcp/connect")
+def mcp_connect():
+    from . import mcpconnect
+    try:
+        return mcpconnect.connect()
+    except mcpconnect.McpError as e:
+        fail(400, str(e))
+
+
+@app.post("/api/mcp/disconnect")
+def mcp_disconnect():
+    from . import mcpconnect
+    try:
+        return mcpconnect.disconnect()
+    except mcpconnect.McpError as e:
+        fail(400, str(e))
+
+
 MODE = {"desktop": False}            # set by app.desktop: restart into the window, not the browser
 
 
