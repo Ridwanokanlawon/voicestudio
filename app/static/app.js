@@ -666,6 +666,11 @@ $("mcpConnect").onclick = async () => {
   try { const r = await api("/api/mcp/connect", { body: {} }); drawMcp(r); mcpMsg(r.message); }
   catch (e) { mcpMsg(e.message); }
 };
+$("mcpExtension").onclick = async () => {
+  mcpMsg("Opening the extension");
+  try { const r = await api("/api/mcp/extension", { body: {} }); mcpMsg(r.message); }
+  catch (e) { mcpMsg(e.message); }
+};
 $("mcpDisconnect").onclick = async () => {
   if (!confirm("Disconnect Claude Desktop from Voice Studio? Claude will no longer be able to use it until you connect again.")) return;
   try { const r = await api("/api/mcp/disconnect", { method: "POST" }); drawMcp(r); mcpMsg(r.message); }

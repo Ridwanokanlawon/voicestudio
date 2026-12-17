@@ -1305,6 +1305,16 @@ def mcp_connect():
         fail(400, str(e))
 
 
+@app.post("/api/mcp/extension")
+def mcp_extension():
+    """Open the bundled Claude extension (.mcpb) so Claude Desktop can install it."""
+    from . import mcpconnect
+    try:
+        return mcpconnect.open_extension()
+    except mcpconnect.McpError as e:
+        fail(400, str(e))
+
+
 @app.post("/api/mcp/disconnect")
 def mcp_disconnect():
     from . import mcpconnect

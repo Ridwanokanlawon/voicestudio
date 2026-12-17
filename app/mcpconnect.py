@@ -108,6 +108,21 @@ def connect() -> dict:
     return status() | {"message": "Connected. Restart Claude Desktop to start using Voice Studio."}
 
 
+def extension_path() -> Path:
+    return ROOT / "tools" / "voicestudio.mcpb"
+
+
+def open_extension() -> dict:
+    """Open the bundled Claude extension. Claude Desktop installs it after the user confirms."""
+    path = extension_path()
+    if not path.exists():
+        raise McpError("The Claude extension file is missing from this copy. Update Voice Studio first.")
+    if os.name != "nt":
+        raise McpError("The Claude extension can only be opened on Windows.")
+    os.startfile(str(path))  # noqa: S606 - opens the bundled .mcpb with its default handler
+    return {"path": str(path), "message": "Claude Desktop should open the extension. Confirm the install there, then restart Claude."}
+
+
 def disconnect() -> dict:
     path = config_path()
     data = _read(path)
