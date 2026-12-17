@@ -21,10 +21,25 @@ class McpError(Exception):
     pass
 
 
+def _windows_config_path(local: str, roaming: str) -> Path:
+    """Store (MSIX) installs of Claude keep their settings in a sandboxed folder;
+    a normal install uses %APPDATA%. Use the sandboxed one when it is there."""
+    packages = Path(local) / "Packages"
+    if packages.is_dir():
+        for pkg in sorted(packages.glob("Claude*")):
+            folder = pkg / "LocalCache" / "Roaming" / "Claude"
+            if (folder / "claude_desktop_config.json").exists():
+                return folder / "claude_desktop_config.json"
+        for pkg in sorted(packages.glob("Claude*")):      # installed, but no settings file yet
+            return pkg / "LocalCache" / "Roaming" / "Claude" / "claude_desktop_config.json"
+    return Path(roaming) / "Claude" / "claude_desktop_config.json"
+
+
 def config_path() -> Path:
     if os.name == "nt":
-        base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-        return Path(base) / "Claude" / "claude_desktop_config.json"
+        local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        roaming = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        return _windows_config_path(local, roaming)
     return Path.home() / ".config" / "Claude" / "claude_desktop_config.json"
 
 
