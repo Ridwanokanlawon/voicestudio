@@ -176,6 +176,41 @@ def t_job_status(a):
     return http("/api/jobs/" + urllib.parse.quote(req(a, "job_id"), safe=""))
 
 
+def t_get_settings(a):
+    """Settings the app keeps: pronunciations, presets, folders, voices and update options.
+    The Azure key is never returned; only whether one is saved, and the region."""
+    st = http("/api/state")
+    keep = ["version", "engines", "out_root", "data", "installed", "is_installed_copy", "pronunciations",
+            "presets", "last_preset", "azure", "update", "busy", "profiles", "mp3", "keyring"]
+    out = {k: st.get(k) for k in keep if k in st}
+    if isinstance(out.get("azure"), dict):
+        out["azure"] = {"configured": out["azure"].get("configured"), "region": out["azure"].get("region")}
+    if isinstance(out.get("update"), dict):
+        out["update"] = {k: v for k, v in out["update"].items() if k != "token"} | {
+            "token_saved": bool(out["update"].get("token"))}
+    return {"ok": True, **out}
+
+
+def t_list_history(a):
+    rows = http("/api/history") or []
+    limit = a.get("limit")
+    if limit is not None:
+        rows = rows[: max(1, min(int(limit), 500))]
+    return {"ok": True, "count": len(rows), "items": rows}
+
+
+def t_list_voice_profiles(a):
+    return {"ok": True, "profiles": http("/api/profiles")}
+
+
+def t_setup_status(a):
+    return {"ok": True, **(http("/api/setup") or {})}
+
+
+def t_get_session(a):
+    return {"ok": True, "session": http("/api/sessions/" + urllib.parse.quote(req(a, "session_id"), safe=""))}
+
+
 # ---------------------------------------------------------------- tool list
 def schema(props=None, required=()):
     return {"type": "object", "properties": props or {}, "required": list(required), "additionalProperties": False}
@@ -244,6 +279,21 @@ TOOLS = [
     {"name": "voicestudio_job_status",
      "description": "Check a background job (for example a clip job) from voicestudio_generate_clips: its status, progress and any error.",
      "inputSchema": schema({"job_id": {"type": "string"}}, ["job_id"]), "annotations": READ, "handler": t_job_status},
+    {"name": "voicestudio_get_settings",
+     "description": "Read what the app has saved: pronunciations, presets, folders, engines, voice profile limits and update options. The Azure key is never returned, only whether one is saved.",
+     "inputSchema": schema(), "annotations": READ, "handler": t_get_settings},
+    {"name": "voicestudio_list_history",
+     "description": "List recent generated audio from the app's history, newest first when the app keeps that order.",
+     "inputSchema": schema({"limit": {"type": "integer", "description": "How many to return, 1 to 500."}}), "annotations": READ, "handler": t_list_history},
+    {"name": "voicestudio_list_voice_profiles",
+     "description": "List the custom voice profiles saved in the app and their status.",
+     "inputSchema": schema(), "annotations": READ, "handler": t_list_voice_profiles},
+    {"name": "voicestudio_setup_status",
+     "description": "Check the app's setup: which engine packs are installed and whether a setup is running.",
+     "inputSchema": schema(), "annotations": READ, "handler": t_setup_status},
+    {"name": "voicestudio_get_session",
+     "description": "Read one saved session (a past generation) by its session_id.",
+     "inputSchema": schema({"session_id": {"type": "string"}}, ["session_id"]), "annotations": READ, "handler": t_get_session},
 ]
 BY_NAME = {t["name"]: t for t in TOOLS}
 
