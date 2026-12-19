@@ -163,6 +163,7 @@ def t_generate_clips(a):
         "mp3": a.get("mp3", True),
         "only": a.get("only") or [],
         "subtitles": bool(a.get("subtitles", False)),
+        "cloud_paced": bool(a.get("cloud_paced", False)),
     }
     job = http("/api/clips/generate", body)
     if not job.get("id"):
@@ -266,15 +267,18 @@ TOOLS = [
                      "any problems. Makes no audio."),
      "inputSchema": schema({"path": PATH}, ["path"]), "annotations": READ, "handler": t_check_clip_sheet},
     {"name": "voicestudio_generate_clips",
-     "description": ("Generate one audio file per row of a clip sheet, with a local engine (cloud voices are not allowed for "
-                     "clip sheets). Starts a background job and returns its job_id straight away; check progress with "
-                     "voicestudio_job_status. Refuses to overwrite files unless overwrite is true."),
+     "description": ("Generate one audio file per row of a clip sheet. Local engines run as fast as they can. A cloud "
+                     "voice (azure) needs cloud_paced: true and then sends one request every 4 seconds, at most 60 clips "
+                     "per run, and stops at the first failure with no retries; use only to run the rest. Starts a "
+                     "background job and returns its job_id straight away; check progress with voicestudio_job_status. "
+                     "Refuses to overwrite files unless overwrite is true."),
      "inputSchema": schema({
          "path": PATH, "engine": ENGINE, "voice": VOICE, "rate": RATE, "pause_ms": PAUSE, "gap_ms": GAP,
          "out_dir": {"type": "string", "description": "Full folder path for the files. Empty uses the app's default folder."},
          "overwrite": {"type": "boolean"}, "mp3": {"type": "boolean", "description": "Default true."},
          "only": {"type": "array", "items": {"type": "string"}, "description": "Re-record just these file names."},
          "subtitles": {"type": "boolean", "description": "Also save an .srt beside each file."},
+         "cloud_paced": {"type": "boolean", "description": "Allow a cloud voice: paced at one request every 4 s, at most 60 clips, stops at the first failure."},
      }, ["path", "engine", "voice"]), "annotations": WRITE, "handler": t_generate_clips},
     {"name": "voicestudio_job_status",
      "description": "Check a background job (for example a clip job) from voicestudio_generate_clips: its status, progress and any error.",

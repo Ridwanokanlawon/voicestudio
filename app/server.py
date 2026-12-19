@@ -38,6 +38,8 @@ from .paths import ASSETS, DATA, DATA_SHARED, ROOT, SESSIONS, STATIC, installed_
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("VOICESTUDIO_PORT", "8765"))
 CLOUD_MIN_GAP = 3.0            # seconds between cloud requests
+CLOUD_CLIP_GAP = 4.0           # paced cloud clip sheets: one request every 4 s (15 a minute, under Azure Free's 20)
+CLOUD_CLIP_MAX = 60            # paced cloud clip sheets: at most this many clips per run
 HISTORY = DATA / "history.json"
 
 log = logging.getLogger("voicestudio")
@@ -377,13 +379,20 @@ def run_job(job, s, eng, targets, variation):
         busy.release()
 
 
-def run_batch(job, sessions, eng, on_done=None):
-    """Several episodes (or clips) one after another. Local engines only (checked before this starts).
-    on_done(session, final) may return extra fields for that item's result."""
+def run_batch(job, sessions, eng, on_done=None, pace=0.0):
+    """Several episodes (or clips) one after another. Local engines, or a cloud engine for a paced clip
+    sheet (pace = seconds between requests). A cloud run stops at the first failure: no retries, and
+    nothing more is sent. on_done(session, final) may return extra fields for that item's result."""
     noun = job.get("noun", "episode")
+    cloud = eng.kind == "cloud"
     try:
         for n, s in enumerate(sessions):
             res = job["results"][n]
+            if cloud:
+                wait = max(pace, CLOUD_MIN_GAP) - (time.time() - _last_cloud["t"])
+                if wait > 0:
+                    job["message"] = f"Waiting {wait:.0f} s before the next request (cloud pacing)"
+                    time.sleep(wait)
             res["state"] = "working"
             job["current_episode"] = s["label"]
             try:
@@ -397,6 +406,14 @@ def run_batch(job, sessions, eng, on_done=None):
                     res.update(on_done(s, f) or {})
             except Exception as e:
                 res.update(state="error", error=record_failure(s, e))
+                if cloud:
+                    for later in job["results"][n + 1:]:
+                        later["state"] = "skipped"
+                    job["done"] = n + 1
+                    job.update(status="error", session=None, error=res["error"],
+                               message=f"Stopped at {s['label']}: the cloud service refused or failed. Nothing more was sent. "
+                                       "Fix the cause, then run the rest with only.")
+                    return
             job["done"] = n + 1
         bad = sum(1 for r in job["results"] if r["state"] == "error")
         job.update(status="done", session=None,
@@ -482,6 +499,7 @@ class ClipBody(BaseModel):
     mp3: bool = True
     only: list[str] = []           # re-record just these file names (empty = every row)
     subtitles: bool = False        # also save a .srt subtitle file beside each MP3
+    cloud_paced: bool = False      # allow a cloud voice: paced, capped, stops at the first failure
 
 
 class EstimateBody(BaseModel):
@@ -755,10 +773,14 @@ def clips_generate(b: ClipBody):
         eng = engines.get(b.engine)
     except EngineError as e:
         fail(400, str(e))
-    if eng.kind != "local":
-        fail(400, "Clip sheets run on the engines that run on this PC. Cloud voices are made one request per click.")
+    cloud = eng.kind == "cloud"
+    if cloud and not b.cloud_paced:
+        fail(400, "Clip sheets run on the engines that run on this PC. A cloud voice needs the paced cloud mode "
+                  f"(one request every {CLOUD_CLIP_GAP:.0f} s, at most {CLOUD_CLIP_MAX} clips, stops at the first failure).")
     usable(eng)
-    if setup_runner.S["running"]:
+    if cloud:
+        cloud_gate()
+    if not cloud and setup_runner.S["running"]:
         fail(409, "Engines are being downloaded. Local engines are available again when that finishes.")
     res = clipsheet.parse(b.text)
     hard = [p for p in res["problems"] if "sheet says" not in p]
@@ -775,6 +797,8 @@ def clips_generate(b: ClipBody):
             fail(400, "No row has this file name: " + ", ".join(missing) + ". Check the spelling in the file column.")
     if len(clips) > 300:
         fail(400, "More than 300 clips in one go. Split the sheet and run it in parts.")
+    if cloud and len(clips) > CLOUD_CLIP_MAX:
+        fail(400, f"A cloud voice takes at most {CLOUD_CLIP_MAX} clips per run. Run the sheet in parts with only.")
     def slug(s):   # a title part safe for a folder name: letters, digits and dashes only
         return re.sub(r"[^A-Za-z0-9]+", "-", s).strip("-")[:30] or "x"
     voice_name = next((v["label"] for v in eng.voice_list() if v["id"] == b.voice), b.voice)
@@ -851,7 +875,7 @@ def clips_generate(b: ClipBody):
                 extra["note"] = "No subtitle timings were made for this clip"
         return {"wav": str(dest)} | extra
 
-    threading.Thread(target=run_batch, args=(job, sessions, eng, place), daemon=True).start()
+    threading.Thread(target=run_batch, args=(job, sessions, eng, place, CLOUD_CLIP_GAP if cloud else 0.0), daemon=True).start()
     return job
 
 

@@ -126,6 +126,11 @@ says packages changed). Starting a new version while an older copy is still runn
 the older one is in the middle of a generation it is left alone and you are told. To publish an update: change
 `VERSION`, push, wait for the build, then publish the draft Release it creates.
 
+## What changed in 0.8.11
+- Clip sheets can use a cloud voice (Azure) in a paced mode: one request every 4 seconds, at most 60 clips per run,
+  and the run stops at the first failure with nothing more sent and no retries. Local engines are unchanged. The
+  MCP tool `voicestudio_generate_clips` takes `cloud_paced: true` for this; without it a cloud voice is still refused.
+
 ## What changed in 0.6.0
 - Qwen3-TTS engine (Engines screen, about 9 GB).
 - Automatic updates at start-up, with a switch under Settings > General > Updates, and the app restarts itself.
