@@ -293,11 +293,11 @@ def t_get_settings(a):
 
 
 def t_list_history(a):
-    rows = http("/api/history") or []
-    limit = a.get("limit")
-    if limit is not None:
-        rows = rows[: max(1, min(int(limit), 500))]
-    return {"ok": True, "count": len(rows), "items": rows}
+    """One page of the history, with the same search, filters and sorting as the app's History card."""
+    qs = {k: str(a[k]) for k in ("q", "kind", "engine", "voice", "series", "since", "files", "sort", "page") if a.get(k) not in (None, "")}
+    qs["per"] = str(max(5, min(int(a.get("limit") or 25), 100)))
+    r = http("/api/history/page?" + urllib.parse.urlencode(qs))
+    return {"ok": True, **r}
 
 
 def t_list_voice_profiles(a):
@@ -393,8 +393,20 @@ TOOLS = [
      "description": "Read what the app has saved: pronunciations, presets, folders, engines, voice profile limits and update options. The Azure key is never returned, only whether one is saved.",
      "inputSchema": schema(), "annotations": READ, "handler": t_get_settings},
     {"name": "voicestudio_list_history",
-     "description": "List recent generated audio from the app's history, newest first when the app keeps that order.",
-     "inputSchema": schema({"limit": {"type": "integer", "description": "How many to return, 1 to 500."}}), "annotations": READ, "handler": t_list_history},
+     "description": ("List generated audio from the app's history, one page at a time, with search and filters. "
+                     "Returns items, total (after filters), total_all, page, pages, and the engines and voices seen."),
+     "inputSchema": schema({
+         "q": {"type": "string", "description": "Words to find in the text, file name, voice or path."},
+         "kind": {"type": "string", "enum": ["clip", "episode", "script", "preview"]},
+         "engine": {"type": "string", "description": "Engine name exactly as history shows it, for example Kokoro."},
+         "voice": {"type": "string", "description": "Voice name exactly as history shows it."},
+         "series": {"type": "string", "description": "Clip series, the part of a clip name before the first dash (pw for pw-1-3)."},
+         "since": {"type": "string", "enum": ["all", "today", "7d", "30d"]},
+         "files": {"type": "string", "enum": ["all", "exists", "missing"], "description": "Whether the audio file is still on disk."},
+         "sort": {"type": "string", "enum": ["newest", "oldest", "name", "longest", "shortest"]},
+         "page": {"type": "integer", "description": "Page number, from 1."},
+         "limit": {"type": "integer", "description": "Items a page, 5 to 100. Default 25."},
+     }), "annotations": READ, "handler": t_list_history},
     {"name": "voicestudio_list_voice_profiles",
      "description": "List the custom voice profiles saved in the app and their status.",
      "inputSchema": schema(), "annotations": READ, "handler": t_list_voice_profiles},

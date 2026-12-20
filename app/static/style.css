@@ -194,3 +194,16 @@ dialog.wide { width: min(720px, calc(100vw - 32px)); }
 #mcpTestOut .b-row { grid-template-columns: 160px 1fr; }
 .field.num { grid-template-columns: 96px 140px 1fr; }
 .field.num .hint { margin: 0; }
+
+.h-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
+.h-filters input[type=search] { flex: 1 1 220px; min-width: 180px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; color: inherit; }
+.h-filters select { flex: 0 1 auto; }
+.h-day { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 10px 2px 2px; }
+.h-day:first-child { margin-top: 0; }
+.h-row .when { display: flex; flex-direction: column; gap: 3px; }
+.h-row .kind { align-self: flex-start; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.h-row .kind.k-clip { color: var(--accent); border-color: var(--accent); }
+.h-row .kind.k-episode { color: var(--warn); border-color: var(--warn); }
+.h-row.gone { opacity: .6; }
+.h-pager { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+.h-pager #hPer { margin-left: auto; }

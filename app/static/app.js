@@ -649,23 +649,91 @@ $("saveMp3Btn").onclick = () => saveAs("mp3");
 $("openFolderBtn").onclick = () => S.session && api(`/api/sessions/${S.session.id}/open`, { method: "POST" }).catch((e) => showError(e.message));
 
 /* ---------- history ---------- */
+// The list is filtered, sorted and cut into pages by the app, so only one page is ever drawn.
+const H = { page: 1 };
+const H_FIELDS = ["hQ", "hKind", "hEngine", "hVoice", "hSeries", "hSince", "hFiles", "hSort", "hPer"];
+const H_DEFAULT = { hQ: "", hKind: "", hEngine: "", hVoice: "", hSeries: "", hSince: "all", hFiles: "all", hSort: "newest", hPer: "25" };
+function hLoadPrefs() {
+  let saved = {}; try { saved = JSON.parse(store.get("vs-history-filters") || "{}"); } catch (e) { saved = {}; }
+  for (const id of H_FIELDS) H[id] = saved[id] !== undefined ? saved[id] : H_DEFAULT[id];
+  for (const id of H_FIELDS) if (!["hEngine", "hVoice", "hSeries"].includes(id)) $(id).value = H[id];
+}
+function hSavePrefs() { const o = {}; for (const id of H_FIELDS) o[id] = H[id]; store.set("vs-history-filters", JSON.stringify(o)); }
+function fillSelect(id, label, counts) {
+  const sel = $(id), want = H[id];
+  sel.replaceChildren(el("option", { value: "", text: label }));
+  for (const [name, n] of Object.entries(counts || {})) sel.append(el("option", { value: name, text: `${name} (${n})` }));
+  sel.value = Object.prototype.hasOwnProperty.call(counts || {}, want) ? want : "";
+  H[id] = sel.value;
+}
+function dayLabel(d) {
+  const day = new Date(d.getFullYear(), d.getMonth(), d.getDate()), now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diff = Math.round((today - day) / 86400000);
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Yesterday";
+  return d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+}
+const KIND_TEXT = { clip: "Clip", episode: "Episode", script: "Script", preview: "Preview" };
 async function loadHistory() {
-  const rows = await api("/api/history"), box = $("history"); box.replaceChildren();
-  if (!rows.length) return box.append(el("p", { class: "hint", text: "Nothing generated yet." }));
-  for (const h of rows) {
+  if (H.hQ === undefined) hLoadPrefs();
+  const qs = new URLSearchParams({ q: H.hQ, kind: H.hKind, engine: H.hEngine, voice: H.hVoice, series: H.hSeries, since: H.hSince,
+    files: H.hFiles, sort: H.hSort, page: H.page, per: H.hPer });
+  let r; try { r = await api("/api/history/page?" + qs); } catch (e) { showError(e.message); return; }
+  H.page = r.page;
+  fillSelect("hEngine", "All engines", r.facets.engines);
+  fillSelect("hVoice", "All voices", r.facets.voices);
+  fillSelect("hSeries", "All series", r.facets.series);
+  $("hSeries").hidden = !Object.keys(r.facets.series || {}).length;
+  const box = $("history"); box.replaceChildren();
+  const filtered = r.total !== r.total_all;
+  $("histCount").textContent = r.total_all ? (filtered ? `${r.total} of ${r.total_all}` : `${r.total_all} item${r.total_all === 1 ? "" : "s"}`) : "";
+  $("hClear").hidden = !H_FIELDS.some((id) => id !== "hPer" && id !== "hSort" && H[id] !== H_DEFAULT[id]);
+  if (!r.items.length) {
+    box.append(el("p", { class: "hint", text: r.total_all ? "Nothing matches these filters." : "Nothing generated yet." }));
+    $("hPager").hidden = true; return;
+  }
+  const byDate = !["name", "longest", "shortest"].includes(H.hSort);
+  let lastDay = "";
+  for (const h of r.items) {
+    const d = new Date(h.date);
+    if (byDate) {
+      const lab = dayLabel(d);
+      if (lab !== lastDay) { box.append(el("div", { class: "h-day", text: lab })); lastDay = lab; }
+    }
     const acts = el("div", { class: "row" });
     if (h.exists) acts.append(el("a", { href: `/api/sessions/${h.id}/final?fmt=wav`, text: "WAV", download: "" }));
     if (h.exists && h.mp3) acts.append(el("a", { href: `/api/sessions/${h.id}/final?fmt=mp3`, text: "MP3", download: "" }));
     if (h.editable) acts.append(el("button", { class: "btn small", type: "button", text: "Open", onclick: async () => {
       try { S.session = await api("/api/sessions/" + h.id); renderSession(); await loadFinal(); $("resultCard").scrollIntoView({ behavior: "smooth" }); }
       catch (e) { showError(e.message); } } }));
-    box.append(el("div", { class: "h-row" },
-      el("div", { class: "when", text: new Date(h.date).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) }),
-      el("div", {}, el("div", { class: "ex", text: (h.label !== "script" ? h.label + ": " : "") + h.excerpt }),
+    const when = byDate ? d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+      : d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+    box.append(el("div", { class: "h-row" + (h.exists ? "" : " gone") },
+      el("div", { class: "when" }, el("span", { class: "kind k-" + h.kind, text: KIND_TEXT[h.kind] || h.kind }), el("span", { text: when })),
+      el("div", {}, el("div", { class: "ex", title: h.excerpt, text: (h.label !== "script" ? h.label + ": " : "") + h.excerpt }),
         el("div", { class: "who", text: `${h.engine}, ${h.voice}, ${fmt(h.duration)}  |  ${h.exists ? h.wav : "file moved or deleted"}` })),
       acts));
   }
+  $("hPager").hidden = r.pages <= 1 && r.total <= 25;
+  $("hPrev").disabled = r.page <= 1; $("hNext").disabled = r.page >= r.pages;
+  const from = (r.page - 1) * r.per + 1, to = Math.min(r.total, r.page * r.per);
+  $("hPageText").textContent = `${from}-${to} of ${r.total}  |  page ${r.page} of ${r.pages}`;
 }
+let hTimer = null;
+function hChanged(id, value, wait) {
+  H[id] = value; H.page = 1; hSavePrefs();
+  clearTimeout(hTimer); hTimer = setTimeout(() => loadHistory(), wait || 0);
+}
+$("hQ").oninput = () => hChanged("hQ", $("hQ").value, 300);
+for (const id of ["hKind", "hEngine", "hVoice", "hSeries", "hSince", "hFiles", "hSort", "hPer"]) $(id).onchange = () => hChanged(id, $(id).value);
+$("hClear").onclick = () => {
+  for (const id of H_FIELDS) if (id !== "hPer" && id !== "hSort") H[id] = H_DEFAULT[id];
+  for (const id of H_FIELDS) if (!["hEngine", "hVoice", "hSeries"].includes(id)) $(id).value = H[id];
+  H.page = 1; hSavePrefs(); loadHistory();
+};
+$("hPrev").onclick = () => { H.page = Math.max(1, H.page - 1); loadHistory().then(() => $("history").scrollIntoView({ block: "start", behavior: "smooth" })); };
+$("hNext").onclick = () => { H.page += 1; loadHistory().then(() => $("history").scrollIntoView({ block: "start", behavior: "smooth" })); };
 
 /* ---------- settings ---------- */
 function openSettings(tab) { showTab(tab || "general"); renderVoiceToggles(); renderPron(S.pron); $("chunksDir").value = S.chunksDir; loadMcp(); loadCloud(); loadClean(); $("settingsDlg").showModal(); }

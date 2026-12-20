@@ -132,8 +132,25 @@
   </section>
 
   <section class="card">
-    <div class="card-head"><h2>History</h2></div>
+    <div class="card-head"><h2>History</h2><span id="histCount" class="hint"></span></div>
+    <div class="h-filters">
+      <input id="hQ" type="search" placeholder="Search text, file name, voice" aria-label="Search history">
+      <select id="hKind" aria-label="Kind"><option value="">All kinds</option><option value="clip">Clips</option><option value="episode">Episodes</option><option value="script">Scripts</option><option value="preview">Previews</option></select>
+      <select id="hEngine" aria-label="Engine"><option value="">All engines</option></select>
+      <select id="hVoice" aria-label="Voice"><option value="">All voices</option></select>
+      <select id="hSeries" aria-label="Clip series"><option value="">All series</option></select>
+      <select id="hSince" aria-label="When"><option value="all">Any time</option><option value="today">Today</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option></select>
+      <select id="hFiles" aria-label="Files"><option value="all">All files</option><option value="exists">File still there</option><option value="missing">File moved or deleted</option></select>
+      <select id="hSort" aria-label="Sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="name">By name</option><option value="longest">Longest first</option><option value="shortest">Shortest first</option></select>
+      <button type="button" id="hClear" class="btn ghost small">Clear filters</button>
+    </div>
     <div id="history" class="history"><p class="hint">Nothing generated yet.</p></div>
+    <div class="h-pager" id="hPager" hidden>
+      <button type="button" id="hPrev" class="btn small">Previous</button>
+      <span id="hPageText" class="hint"></span>
+      <button type="button" id="hNext" class="btn small">Next</button>
+      <select id="hPer" aria-label="Rows a page"><option value="25">25 a page</option><option value="50">50 a page</option><option value="100">100 a page</option></select>
+    </div>
   </section>
 </main>
 

@@ -41,6 +41,7 @@ CLOUD_MIN_GAP = 3.0            # seconds between cloud requests
 CLOUD_CLIP_GAP = 4.0           # paced cloud clip sheets: one request every 4 s (15 a minute, under Azure Free's 20)
 CLOUD_CLIP_MAX = 60            # paced cloud clip sheets: at most this many clips per run
 HISTORY = DATA / "history.json"
+HISTORY_MAX = 1000             # the app shows history a page at a time, so it can keep more
 
 log = logging.getLogger("voicestudio")
 log.setLevel(logging.INFO)
@@ -136,7 +137,7 @@ def write_history(entry):
     with _state_lock:
         h = [e for e in read_history() if e["id"] != entry["id"]]
         h.insert(0, entry)
-        HISTORY.write_text(json.dumps(h[:300], indent=2), encoding="utf-8")
+        HISTORY.write_text(json.dumps(h[:HISTORY_MAX], indent=2), encoding="utf-8")
 
 
 # ---------------------------------------------------------------- audio work
@@ -246,7 +247,9 @@ def assemble(s, eng):
                    "excerpt": s["text"][:110], "label": s["label"], "engine": eng.name,
                    "engine_kind": eng.kind, "voice": s.get("voice_label", s["voice"]), "wav": str(wav),
                    "mp3": str(mp3) if mp3 else None, "out_dir": s["out_dir"],
-                   "duration": s["final"]["duration"], "sentences": len(sents(s))})
+                   "duration": s["final"]["duration"], "sentences": len(sents(s)),
+                   "kind": "clip" if s.get("clip") else "preview" if s.get("preview") else "episode" if s.get("episode") else "script",
+                   "episode": s.get("episode", "")})
 
 
 def write_captions(groups, out, stem, duration):
@@ -1282,6 +1285,82 @@ def history():
         e["editable"] = (SESSIONS / e["id"] / "session.json").exists()
         out.append(e)
     return out
+
+
+_CLIP_NAME = re.compile(r"^[A-Za-z]+-\d+(-\d+)+$")
+_EP_NAME = re.compile(r"^EP\d+", re.I)
+
+
+def history_kind(e):
+    """clip, episode, preview or script. Entries from before 0.8.13 carry no kind, so it is worked out from the label."""
+    k = e.get("kind")
+    if k:
+        return k
+    label = e.get("label") or ""
+    if e.get("episode") or _EP_NAME.match(label):
+        return "episode"
+    if _CLIP_NAME.match(label):
+        return "clip"
+    return "script"
+
+
+def history_series(e):
+    """The clip series a clip belongs to: 'pw' for pw-1-3. Empty for anything that is not a clip."""
+    return (e.get("label") or "").split("-")[0].lower() if e["kind"] == "clip" else ""
+
+
+@app.get("/api/history/page")
+def history_page(q: str = "", kind: str = "", engine: str = "", voice: str = "", series: str = "", since: str = "all",
+                 files: str = "all", sort: str = "newest", page: int = 1, per: int = 25):
+    """History with search, filters, sorting and pages, so the app never draws the whole list at once."""
+    rows = []
+    for e in read_history():
+        e = dict(e)
+        e["exists"] = os.path.exists(e.get("wav") or "")
+        e["editable"] = (SESSIONS / e["id"] / "session.json").exists()
+        e["kind"] = history_kind(e)
+        e["series"] = history_series(e)
+        rows.append(e)
+    facets = {"kinds": {}, "engines": {}, "voices": {}, "series": {}}
+    for e in rows:
+        for key, val in (("kinds", e["kind"]), ("engines", e.get("engine") or ""), ("voices", e.get("voice") or ""),
+                         ("series", e["series"])):
+            if val:
+                facets[key][val] = facets[key].get(val, 0) + 1
+    days = {"today": 0, "7d": 7, "30d": 30}.get(since)
+    if days is not None:
+        start = datetime.datetime.combine(datetime.date.today() - datetime.timedelta(days=days), datetime.time())
+        start = start.isoformat(timespec="seconds")
+        rows = [e for e in rows if (e.get("date") or "") >= start]
+    if kind:
+        rows = [e for e in rows if e["kind"] == kind]
+    if engine:
+        rows = [e for e in rows if e.get("engine") == engine]
+    if voice:
+        rows = [e for e in rows if e.get("voice") == voice]
+    if series:
+        rows = [e for e in rows if e["series"] == series.lower()]
+    if files == "exists":
+        rows = [e for e in rows if e["exists"]]
+    elif files == "missing":
+        rows = [e for e in rows if not e["exists"]]
+    words = [w for w in q.lower().split() if w]
+    if words:
+        def hay(e):
+            return " ".join(str(e.get(k) or "") for k in ("label", "excerpt", "engine", "voice", "episode", "wav")).lower()
+        rows = [e for e in rows if all(w in hay(e) for w in words)]
+    key = {"oldest": lambda e: e.get("date") or "", "longest": lambda e: -(e.get("duration") or 0),
+           "shortest": lambda e: e.get("duration") or 0, "name": lambda e: (e.get("label") or "").lower()}.get(sort)
+    if key:
+        rows.sort(key=key)
+    else:
+        rows.sort(key=lambda e: e.get("date") or "", reverse=True)
+    per = max(5, min(int(per), 100))
+    pages = max(1, -(-len(rows) // per))
+    page = max(1, min(int(page), pages))
+    return {"items": rows[(page - 1) * per: page * per], "total": len(rows), "total_all": len(read_history()),
+            "page": page, "pages": pages, "per": per,
+            "facets": {k: dict(sorted(v.items(), key=lambda kv: kv[0].lower())) for k, v in facets.items()}}
 
 
 @app.post("/api/settings/azure")
