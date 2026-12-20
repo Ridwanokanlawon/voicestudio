@@ -82,12 +82,186 @@ def check_upload(wav_bytes: bytes):
     return report
 
 
+# ---------------------------------------------------------------- takes and the files each engine reads
+# A profile keeps up to MAX_TAKES recordings in takes\. From them two files are made:
+#   ref.wav     every take joined, for OpenVoice, which measures the voice over the whole recording
+#   ref_cb.wav  the cleanest 10 seconds of one take, for Chatterbox, which only listens to the first
+#               10 seconds of what it is given (and to the first 6 most of all)
+MAX_TAKES = 4
+CB_WINDOW_S = 10.0
+OV_MAX_S = 90.0
+SAMPLE_TEXT = ("Here is a short test of this voice profile. If it sounds like the real voice, "
+               "with the same pace and warmth, the profile is ready to use.")
+
+
+def _dir(pid):
+    get(pid)
+    return DIR / pid
+
+
+def _takes(d):
+    t = d / "takes"
+    if not t.exists() and (d / "ref.wav").exists():      # a profile from before takes: its recording is take 1
+        t.mkdir()
+        shutil.copy2(d / "ref.wav", t / "take_1.wav")
+    return sorted(t.glob("take_*.wav"), key=lambda f: int(f.stem.split("_")[1])) if t.exists() else []
+
+
+def _frames(a, sr):
+    win = max(1, int(sr * 0.02))
+    n = a.size // win
+    rms = np.sqrt((a[: n * win].reshape(n, win) ** 2).mean(axis=1) + 1e-12)
+    return win, 20 * np.log10(np.maximum(rms, 1e-9))
+
+
+def best_window(a, sr, seconds=CB_WINDOW_S):
+    """The steadiest stretch of speech, at most `seconds` long, starting where a word starts and ending in a
+    pause where it can. Returns (start_sample, end_sample, score, details)."""
+    win, db = _frames(a, sr)
+    if db.size == 0:
+        return 0, a.size, 0.0, {}
+    noise = float(np.percentile(db, 10))
+    thr = max(noise + 12.0, float(db.max()) - 35.0)
+    voiced = db > thr
+    clip = np.abs(a) >= 0.985
+    w = int(seconds / 0.02)
+    onsets = [0] + [i for i in range(1, db.size) if voiced[i] and not voiced[max(0, i - 8):i].any()]
+    best = None
+    for s0 in onsets:
+        e0 = min(db.size, s0 + w)
+        seg = voiced[s0:e0]
+        if seg.size < min(w, db.size) * 0.6:
+            continue
+        gap = run = 0
+        for v in seg:
+            run = 0 if v else run + 1
+            gap = max(gap, run)
+        gap_s = gap * 0.02
+        ratio = float(seg.mean())
+        spread = float(np.std(db[s0:e0][seg])) if seg.any() else 20.0
+        clip_frac = float(clip[s0 * win:e0 * win].mean()) if e0 > s0 else 0.0
+        score = ratio - 0.15 * max(0.0, gap_s - 0.5) - 0.02 * max(0.0, spread - 6.0) - 50.0 * clip_frac
+        if best is None or score > best[2]:
+            best = (s0, e0, score, {"speech": round(ratio, 2), "longest_pause_s": round(gap_s, 2),
+                                    "level_spread_db": round(spread, 1)})
+    if best is None:
+        return 0, min(a.size, int(seconds * sr)), 0.0, {}
+    s0, e0, score, info = best
+    if e0 - s0 >= w and e0 < db.size:                    # end in the quietest moment of the last second
+        tail = db[max(s0, e0 - 50):e0]
+        e0 = max(s0, e0 - 50) + int(np.argmin(tail)) + 1
+    return s0 * win, min(a.size, e0 * win), round(score, 3), info
+
+
+def rebuild(pid):
+    """Make ref.wav (OpenVoice) and ref_cb.wav (Chatterbox) from the takes, and note what was picked."""
+    d = _dir(pid)
+    takes = _takes(d)
+    if not takes:
+        raise ProfileError("This profile has no recording. Re-record it.")
+    joined, sr0, info, best = [], None, [], None
+    for n, f in enumerate(takes, 1):
+        a, sr = audio.read_wav(f)
+        a = audio.mono(a)
+        if sr0 is None:
+            sr0 = sr
+        elif sr != sr0:
+            a = audio.resample(a, sr, sr0)
+        st, en, score, why = best_window(a, sr0)
+        info.append({"n": n, "duration": round(a.size / sr0, 1), "score": score})
+        if best is None or score > best[0]:
+            best = (score, n, a[st:en], round(st / sr0, 1), round(en / sr0, 1), why)
+        joined.append(a)
+        joined.append(np.zeros(int(0.35 * sr0), dtype=np.float32))
+    full = np.concatenate(joined[:-1])[: int(OV_MAX_S * sr0)]
+    tmp = d / "ref.tmp.wav"
+    audio.write_wav(tmp, full, sr0)
+    tmp.replace(d / "ref.wav")
+    cb = audio.fade(best[2].astype(np.float32), sr0, ms=30)
+    audio.write_wav(d / "ref_cb.tmp.wav", cb, sr0)
+    (d / "ref_cb.tmp.wav").replace(d / "ref_cb.wav")
+    for old in d.glob("sample_*.wav"):                     # samples were made from the old recording
+        old.unlink(missing_ok=True)
+    p = get(pid)
+    p.update(takes=info, duration=round(sum(t["duration"] for t in info), 1),
+             chatterbox={"take": best[1], "start": best[3], "end": best[4], **best[5]},
+             updated=datetime.datetime.now().isoformat(timespec="seconds"))
+    (d / "profile.json").write_text(json.dumps(p, indent=2), encoding="utf-8")
+    return p
+
+
+def _pending(token):
+    src = PENDING / f"pending_{token}.wav"
+    if not PID.match(token or "") or not src.exists():
+        raise ProfileError("Record or import the voice again, then save.")
+    return src
+
+
+def add_take(pid, token, consent):
+    if consent is not True:
+        raise ProfileError("Tick the consent box first.")
+    d = _dir(pid)
+    takes = _takes(d)
+    if len(takes) >= MAX_TAKES:
+        raise ProfileError(f"A profile holds at most {MAX_TAKES} takes. Remove one first.")
+    nxt = max([int(f.stem.split("_")[1]) for f in takes] + [0]) + 1
+    shutil.move(str(_pending(token)), d / "takes" / f"take_{nxt}.wav")
+    return rebuild(pid)
+
+
+def replace_recording(pid, token, consent):
+    """New recording, same profile: the name and id stay, so presets that use it keep working."""
+    if consent is not True:
+        raise ProfileError("Tick the consent box first.")
+    d = _dir(pid)
+    src = _pending(token)
+    t = d / "takes"
+    if t.exists():
+        shutil.rmtree(t)
+    t.mkdir()
+    shutil.move(str(src), t / "take_1.wav")
+    p = get(pid)
+    p["consent_at"] = datetime.datetime.now().isoformat(timespec="seconds")
+    (d / "profile.json").write_text(json.dumps(p, indent=2), encoding="utf-8")
+    return rebuild(pid)
+
+
+def remove_take(pid, n):
+    d = _dir(pid)
+    takes = _takes(d)
+    if len(takes) <= 1:
+        raise ProfileError("A profile needs at least one take. Re-record it or delete the profile instead.")
+    if not 1 <= int(n) <= len(takes):
+        raise ProfileError("That take does not exist.")
+    takes[int(n) - 1].unlink()
+    for i, f in enumerate(_takes(d), 1):                    # keep the numbering 1, 2, 3...
+        if f.name != f"take_{i}.wav":
+            f.rename(f.with_name(f"take_{i}.wav"))
+    return rebuild(pid)
+
+
+def take_path(pid, n):
+    takes = _takes(_dir(pid))
+    if not 1 <= int(n) <= len(takes):
+        raise ProfileError("That take does not exist.")
+    return takes[int(n) - 1]
+
+
+def sample_path(pid, engine_id):
+    if engine_id not in ("chatterbox", "openvoice"):
+        raise ProfileError("Samples are made with Chatterbox or OpenVoice.")
+    return _dir(pid) / f"sample_{engine_id}.wav"
+
+
 def all_profiles():
     out = []
     if DIR.exists():
         for d in DIR.iterdir():
             try:
-                out.append(json.loads((d / "profile.json").read_text(encoding="utf-8")))
+                p = json.loads((d / "profile.json").read_text(encoding="utf-8"))
+                p.setdefault("takes", [{"n": 1, "duration": p.get("duration", 0), "score": None}])
+                p["samples"] = sorted(f.stem.split("_", 1)[1] for f in d.glob("sample_*.wav"))
+                out.append(p)
             except Exception:
                 pass
     return sorted(out, key=lambda p: p["created"], reverse=True)
@@ -99,9 +273,18 @@ def get(pid):
     return json.loads((DIR / pid / "profile.json").read_text(encoding="utf-8"))
 
 
-def ref_path(pid):
+def ref_path(pid, engine_id=None):
+    """The file an engine should read: the best 10 seconds for Chatterbox, every take for the rest."""
+    d = DIR / pid
     get(pid)
-    return DIR / pid / "ref.wav"
+    if not (d / "takes").exists() or (engine_id == "chatterbox" and not (d / "ref_cb.wav").exists()):
+        try:
+            rebuild(pid)                              # profiles saved before takes existed
+        except Exception:
+            pass
+    if engine_id == "chatterbox" and (d / "ref_cb.wav").exists():
+        return d / "ref_cb.wav"
+    return d / "ref.wav"
 
 
 def create(token, name, consent):
@@ -110,19 +293,15 @@ def create(token, name, consent):
     name = re.sub(r"\s+", " ", name or "").strip()[:40]
     if not name:
         raise ProfileError("Give the profile a name.")
-    src = PENDING / f"pending_{token}.wav"
-    if not PID.match(token or "") or not src.exists():
-        raise ProfileError("Record or import the voice again, then save.")
+    src = _pending(token)
     pid = uuid.uuid4().hex[:12]
     d = DIR / pid
-    d.mkdir(parents=True)
-    shutil.move(str(src), d / "ref.wav")
-    a, sr = audio.read_wav(d / "ref.wav")
+    (d / "takes").mkdir(parents=True)
+    shutil.move(str(src), d / "takes" / "take_1.wav")
     p = {"id": pid, "name": name, "created": datetime.datetime.now().isoformat(timespec="seconds"),
-         "duration": round(a.size / sr, 1), "consent": CONSENT,
-         "consent_at": datetime.datetime.now().isoformat(timespec="seconds")}
+         "duration": 0, "consent": CONSENT, "consent_at": datetime.datetime.now().isoformat(timespec="seconds")}
     (d / "profile.json").write_text(json.dumps(p, indent=2), encoding="utf-8")
-    return p
+    return rebuild(pid)
 
 
 def rename(pid, name):

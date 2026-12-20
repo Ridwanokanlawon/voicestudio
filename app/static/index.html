@@ -267,22 +267,30 @@
   <div class="dlg">
     <div class="card-head"><h2>Voice profiles</h2><button id="profClose" class="btn ghost" type="button">Close</button></div>
     <p class="hint">A profile is a short recording that Chatterbox and OpenVoice use to speak in that voice. Profiles stay on this PC. Use them only for your own voice, or a voice you have written permission to use.</p>
-    <div id="profList" class="history"></div>
+    <div id="profList" class="profs"></div>
 
-    <h3>Create voice profile</h3>
-    <p class="hint">Read this passage in your normal speaking voice, in a quiet room, about a hand's width from the microphone (about 20 seconds):</p>
+    <div class="tips">
+      <b>For a closer match</b>
+      <span>Start speaking straight away, in the voice and pace of your videos: Chatterbox only listens to 10 seconds, so the app picks your steadiest 10.</span>
+      <span>Quiet, soft room, no fan, the same microphone every time, about a hand's width away.</span>
+      <span>Add 2 to 4 takes: OpenVoice hears all of them, so more clean speech gives it a steadier voice.</span>
+    </div>
+
+    <h3 id="recTitle">Create voice profile</h3>
+    <p class="hint" id="recIntro">Read this passage in your normal speaking voice, in a quiet room, about a hand's width from the microphone (about 20 seconds):</p>
     <blockquote id="passage" class="passage"></blockquote>
     <div class="row">
       <button id="recBtn" class="btn primary" type="button">Record</button>
       <button id="importBtn" class="btn" type="button">Import my recording (WAV or MP3)</button>
       <input id="importIn" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" hidden>
+      <button id="recCancel" class="btn ghost" type="button" hidden>Back to new profile</button>
       <span id="recTime" class="rec-time"></span>
     </div>
     <div class="meter" id="meterWrap" hidden><i id="meter"></i></div>
     <div id="recReport" class="safe" hidden></div>
     <div id="recSave" hidden>
       <audio id="recAudio" controls></audio>
-      <div class="field"><label for="profName">Name</label><input id="profName" type="text" maxlength="40" placeholder="for example My voice"></div>
+      <div class="field" id="profNameRow"><label for="profName">Name</label><input id="profName" type="text" maxlength="40" placeholder="for example My voice"></div>
       <label class="check"><input id="profConsent" type="checkbox"> <span id="consentText"></span></label>
       <div class="row"><button id="profSave" class="btn primary" type="button" disabled>Save profile</button>
         <button id="recAgain" class="btn" type="button">Record again</button></div>

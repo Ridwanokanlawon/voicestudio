@@ -77,9 +77,10 @@ def synth(req):
     ref = req.get("ref") or None
     with torch.inference_mode():
         if ref:
-            if ref != S["ref"] or ex != S["ex"]:      # only re-read the reference when it changes
+            key = (ref, os.path.getmtime(ref))      # a re-recorded profile keeps its path, so the time counts too
+            if key != S["ref"] or ex != S["ex"]:     # only re-read the reference when it changes
                 m.prepare_conditionals(ref, exaggeration=ex)
-                S["ref"], S["ex"] = ref, ex
+                S["ref"], S["ex"] = key, ex
         else:
             m.conds = S["default_conds"]
             S["ref"] = None

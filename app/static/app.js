@@ -776,7 +776,7 @@ async function loadCloud() {
     const cost = (u.month_used * u.prices.neural / 1e6);
     $("cloudUse").textContent = (u.plan === "free"
       ? `${sent} (${Math.max(0, u.free_monthly - u.month_used).toLocaleString()} of the ${u.free_monthly.toLocaleString()} free neural characters left). `
-      : `${sent} (about $${cost.toFixed(2)} at the neural list price; the Standard plan bills from the first character). `) +
+      : `${sent} (${cost >= 0.01 ? "about $" + cost.toFixed(2) : cost > 0 ? "under $0.01" : "$0"} at the neural list price; the Standard plan bills from the first character). `) +
       `List prices: $${u.prices.neural} per million characters, $${u.prices.hd} for HD voices. Counted on this PC only; your Azure bill is the final word.`;
     $("cloudLimit").value = u.confirm_limit;
   } catch (e) { $("cloudUse").textContent = e.message; }
@@ -1045,27 +1045,80 @@ $("cmpBtn").onclick = async () => {
 };
 
 /* ---------- voice profiles ---------- */
-const REC = { ctx: null, stream: null, node: null, src: null, chunks: [], t0: 0, timer: null, token: null, url: null };
+const REC = { ctx: null, stream: null, node: null, src: null, chunks: [], t0: 0, timer: null, token: null, url: null, mode: { kind: "new" } };
 const profMsg = (t) => { const e = $("profMsg"); e.textContent = t || ""; e.hidden = !t; };
-function openProfiles() { $("passage").textContent = S.prof.passage; $("consentText").textContent = S.prof.consent; resetRec(); loadProfiles(); $("profilesDlg").showModal(); }
+function openProfiles() { $("passage").textContent = S.prof.passage; $("consentText").textContent = S.prof.consent; setRecMode({ kind: "new" }); loadProfiles(); $("profilesDlg").showModal(); }
 $("profilesBtn").onclick = openProfiles;
 $("profClose").onclick = () => { stopRec(true); $("profilesDlg").close(); };
 $("profilesDlg").addEventListener("close", () => stopRec(true));
-async function loadProfiles() {
+// Voice profiles: several takes each; Chatterbox hears the best 10 seconds, OpenVoice hears every take.
+const PROF_SAMPLE_ENGINES = () => (S.allEngines || S.engines).filter((e) => e.uses_profiles && e.status.state !== "missing");
+function setRecMode(mode) {
+  REC.mode = mode; resetRec();
+  const named = mode.kind === "new";
+  $("recTitle").textContent = named ? "Create voice profile" : mode.kind === "add" ? `Add a take to "${mode.name}"` : `Re-record "${mode.name}"`;
+  $("recIntro").textContent = named ? "Read this passage in your normal speaking voice, in a quiet room, about a hand's width from the microphone (about 20 seconds):"
+    : mode.kind === "add" ? "Read the passage again, the same way, in the same room and with the same microphone. Each take adds to the profile."
+    : "This replaces every take of this profile. Its name stays, so presets that use it keep working.";
+  $("profNameRow").hidden = !named; $("recCancel").hidden = named;
+  $("profSave").textContent = named ? "Save profile" : mode.kind === "add" ? "Add take" : "Replace recording";
+  if (!named) $("recTitle").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+$("recCancel").onclick = () => setRecMode({ kind: "new" });
+async function runSample(p, eng, slot) {
+  slot.replaceChildren(el("span", { class: "hint", text: `${eng.name}: making the sample (the first one can take a minute while the engine loads)` }));
+  try {
+    const r = await api(`/api/profiles/${p.id}/sample`, { body: { engine: eng.id } });
+    slot.replaceChildren(el("span", { class: "lab", text: eng.name + " sample" }), el("audio", { controls: "", src: r.url }));
+  } catch (e) { slot.replaceChildren(el("span", { class: "hint", text: `${eng.name}: ${e.message}` })); }
+}
+async function runSamples(p, box) {
+  for (const eng of PROF_SAMPLE_ENGINES()) {
+    let slot = box.querySelector(`[data-sample="${eng.id}"]`);
+    if (!slot) { slot = el("div", { class: "prof-audio" }); slot.dataset.sample = eng.id; box.append(slot); }
+    await runSample(p, eng, slot);
+  }
+}
+async function loadProfiles(sampleFor) {
   const rows = await api("/api/profiles"), box = $("profList"); box.replaceChildren();
-  if (!rows.length) box.append(el("p", { class: "hint", text: "No voice profiles yet." }));
+  if (!rows.length) box.append(el("p", { class: "hint", text: "No voice profiles yet. You can make as many as you like, for example one for narration and one for a calmer read." }));
   for (const p of rows) {
-    const audio = el("audio", { controls: "", preload: "none", src: `/api/profiles/${p.id}/audio` });
-    box.append(el("div", { class: "h-row" },
-      el("div", {}, el("div", { class: "ex", text: p.name }), el("div", { class: "when", text: `${new Date(p.created).toLocaleDateString([], { dateStyle: "medium" })}, ${p.duration}s` })),
-      audio,
-      el("div", { class: "row" },
-        el("button", { class: "btn small", type: "button", text: "Rename", onclick: async () => {
-          const name = prompt("New name for this voice profile", p.name); if (!name) return;
-          try { await api(`/api/profiles/${p.id}`, { method: "PATCH", body: { name } }); loadProfiles(); refresh(); } catch (e) { profMsg(e.message); } } }),
-        el("button", { class: "btn small ghost", type: "button", text: "Delete", onclick: async () => {
-          if (!confirm(`Delete the voice profile "${p.name}" and its recording? This cannot be undone.`)) return;
-          try { await api(`/api/profiles/${p.id}`, { method: "DELETE" }); loadProfiles(); refresh(); } catch (e) { profMsg(e.message); } } }))));
+    const t = Date.now(), cb = p.chatterbox || {};
+    const samples = el("div", { class: "prof-samples" });
+    for (const id of p.samples || []) {
+      const eng = (S.allEngines || S.engines).find((e) => e.id === id);
+      const slot = el("div", { class: "prof-audio" }, el("span", { class: "lab", text: (eng ? eng.name : id) + " sample" }),
+        el("audio", { controls: "", preload: "none", src: `/api/profiles/${p.id}/sample/${id}?t=${t}` }));
+      slot.dataset.sample = id; samples.append(slot);
+    }
+    const takes = el("div", { class: "prof-takes" });
+    for (const tk of p.takes || []) {
+      takes.append(el("div", { class: "prof-take" },
+        el("span", { class: "lab", text: `Take ${tk.n}, ${tk.duration}s` + (cb.take === tk.n ? "  (Chatterbox uses this one)" : "") }),
+        el("audio", { controls: "", preload: "none", src: `/api/profiles/${p.id}/takes/${tk.n}/audio?t=${t}` }),
+        (p.takes.length > 1 ? el("button", { class: "btn small ghost", type: "button", text: "Remove", onclick: async () => {
+          if (!confirm(`Remove take ${tk.n} from "${p.name}"? The recording is deleted.`)) return;
+          try { await api(`/api/profiles/${p.id}/takes/${tk.n}`, { method: "DELETE" }); loadProfiles(); } catch (e) { profMsg(e.message); } } }) : el("span"))));
+    }
+    const full = (p.takes || []).length >= 4;
+    box.append(el("div", { class: "prof" },
+      el("div", { class: "prof-head" },
+        el("div", {}, el("div", { class: "ex", text: p.name }),
+          el("div", { class: "when", text: `${new Date(p.created).toLocaleDateString([], { dateStyle: "medium" })}, ${(p.takes || []).length} take${(p.takes || []).length === 1 ? "" : "s"}, ${p.duration}s in all` })),
+        el("div", { class: "row" },
+          el("button", { class: "btn small", type: "button", text: "Hear a sample", onclick: () => runSamples(p, samples) }),
+          el("button", { class: "btn small", type: "button", text: "Add a take", disabled: full, title: full ? "A profile holds 4 takes. Remove one first." : "", onclick: () => setRecMode({ kind: "add", pid: p.id, name: p.name }) }),
+          el("button", { class: "btn small", type: "button", text: "Re-record", onclick: () => setRecMode({ kind: "replace", pid: p.id, name: p.name }) }),
+          el("button", { class: "btn small ghost", type: "button", text: "Rename", onclick: async () => {
+            const name = prompt("New name for this voice profile", p.name); if (!name) return;
+            try { await api(`/api/profiles/${p.id}`, { method: "PATCH", body: { name } }); loadProfiles(); refresh(); } catch (e) { profMsg(e.message); } } }),
+          el("button", { class: "btn small ghost", type: "button", text: "Delete", onclick: async () => {
+            if (!confirm(`Delete the voice profile "${p.name}" and all its recordings? This cannot be undone.`)) return;
+            try { await api(`/api/profiles/${p.id}`, { method: "DELETE" }); loadProfiles(); refresh(); } catch (e) { profMsg(e.message); } } }))),
+      el("div", { class: "prof-audio" }, el("span", { class: "lab", text: "What Chatterbox hears" + (cb.start !== undefined ? ` (take ${cb.take}, ${cb.start}s to ${cb.end}s)` : "") }),
+        el("audio", { controls: "", preload: "none", src: `/api/profiles/${p.id}/audio?part=chatterbox&t=${t}` })),
+      takes, samples));
+    if (sampleFor === p.id) runSamples(p, samples);
   }
 }
 function resetRec() {
@@ -1145,12 +1198,17 @@ async function checkTake(blob) {
     }
   } catch (e) { profMsg(e.message); $("recTime").textContent = ""; }
 }
-const saveReady = () => { $("profSave").disabled = !($("profConsent").checked && $("profName").value.trim() && REC.token); };
+const saveReady = () => { $("profSave").disabled = !($("profConsent").checked && (REC.mode.kind !== "new" || $("profName").value.trim()) && REC.token); };
 $("profConsent").onchange = saveReady; $("profName").oninput = saveReady;
 $("profSave").onclick = async () => {
+  const m = REC.mode, consent = $("profConsent").checked;
   try {
-    await api("/api/profiles", { body: { token: REC.token, name: $("profName").value, consent: $("profConsent").checked } });
-    $("profName").value = ""; resetRec(); await loadProfiles(); await refresh();
+    let p;
+    if (m.kind === "add") p = await api(`/api/profiles/${m.pid}/takes`, { body: { token: REC.token, consent } });
+    else if (m.kind === "replace") p = await api(`/api/profiles/${m.pid}/recording`, { method: "PUT", body: { token: REC.token, consent } });
+    else p = await api("/api/profiles", { body: { token: REC.token, name: $("profName").value, consent } });
+    $("profName").value = ""; setRecMode({ kind: "new" }); await refresh();
+    await loadProfiles(p.id);                          // hear it straight away, next to the real recording
   } catch (e) { profMsg(e.message); }
 };
 

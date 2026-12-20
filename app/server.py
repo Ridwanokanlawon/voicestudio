@@ -689,7 +689,7 @@ def resolve_voice(eng, voice):
         fail(400, f"The voice {match['label']} is hidden (Settings, Voices), so it is not used. Pick another voice or show it again.")
     if voice.startswith("p:"):
         try:
-            return match["label"], str(profiles.ref_path(voice[2:]))
+            return match["label"], str(profiles.ref_path(voice[2:], eng.id))
         except profiles.ProfileError as e:
             fail(400, str(e))
     return match["label"], None
@@ -1208,11 +1208,94 @@ def profile_delete(pid: str):
 
 
 @app.get("/api/profiles/{pid}/audio")
-def profile_audio(pid: str):
+def profile_audio(pid: str, part: str = "all"):
+    """part=all: every take joined (what OpenVoice hears). part=chatterbox: the 10 seconds Chatterbox hears."""
     try:
-        return FileResponse(profiles.ref_path(pid), media_type="audio/wav")
+        return FileResponse(profiles.ref_path(pid, "chatterbox" if part == "chatterbox" else None), media_type="audio/wav")
     except profiles.ProfileError as e:
         fail(404, str(e))
+
+
+@app.post("/api/profiles/{pid}/takes")
+def profile_add_take(pid: str, b: ProfileBody):
+    try:
+        return profiles.add_take(pid, b.token, b.consent)
+    except profiles.ProfileError as e:
+        fail(400, str(e))
+
+
+@app.put("/api/profiles/{pid}/recording")
+def profile_replace(pid: str, b: ProfileBody):
+    if busy.locked():
+        fail(409, "Wait for the current work to finish first.")
+    try:
+        return profiles.replace_recording(pid, b.token, b.consent)
+    except profiles.ProfileError as e:
+        fail(400, str(e))
+
+
+@app.delete("/api/profiles/{pid}/takes/{n}")
+def profile_remove_take(pid: str, n: int):
+    try:
+        return profiles.remove_take(pid, n)
+    except profiles.ProfileError as e:
+        fail(400, str(e))
+
+
+@app.get("/api/profiles/{pid}/takes/{n}/audio")
+def profile_take_audio(pid: str, n: int):
+    try:
+        return FileResponse(profiles.take_path(pid, n), media_type="audio/wav")
+    except profiles.ProfileError as e:
+        fail(404, str(e))
+
+
+class SampleBody(BaseModel):
+    engine: str
+
+
+@app.post("/api/profiles/{pid}/sample")
+def profile_sample(pid: str, b: SampleBody):
+    """Read one fixed test sentence in this profile's voice with Chatterbox or OpenVoice, so it can be
+    compared with the real recording. Local only: nothing is sent anywhere."""
+    eng = engines.get(b.engine)
+    if not eng.uses_profiles:
+        fail(400, "Samples are made with an engine that uses voice profiles (Chatterbox or OpenVoice).")
+    usable(eng)
+    try:
+        ref = str(profiles.ref_path(pid, eng.id))
+        out = profiles.sample_path(pid, eng.id)
+    except profiles.ProfileError as e:
+        fail(400, str(e))
+    if not busy.acquire(blocking=False):
+        fail(409, "Voice Studio is busy with another job. Try the sample when it has finished.")
+    try:
+        engines.ensure_loaded(eng)
+        params = clean_params(eng, {})
+        parts, sr = [], None
+        for it in [x for x in textproc.split_script(profiles.SAMPLE_TEXT) if x["type"] == "s"]:
+            a, sr = eng.synth(it["text"], "p:" + pid, rate=1.0, params=params, ref=ref)
+            parts.append(audio.fade(audio.trim(audio.mono(a), sr), sr))
+            parts.append(audio.silence(150, sr))
+        full, _ = audio.normalize(audio.resample(np.concatenate(parts[:-1]), sr, audio.TARGET_SR), audio.TARGET_SR)
+        audio.write_wav(out, full, audio.TARGET_SR)
+    except EngineError as e:
+        fail(500, f"{eng.name} could not make the sample: {e}")
+    finally:
+        busy.release()
+    return {"engine": eng.id, "url": f"/api/profiles/{pid}/sample/{eng.id}?t={int(time.time())}",
+            "duration": round(full.size / audio.TARGET_SR, 1), "text": profiles.SAMPLE_TEXT}
+
+
+@app.get("/api/profiles/{pid}/sample/{engine_id}")
+def profile_sample_audio(pid: str, engine_id: str):
+    try:
+        f = profiles.sample_path(pid, engine_id)
+    except profiles.ProfileError as e:
+        fail(404, str(e))
+    if not f.exists():
+        fail(404, "No sample yet. Make one first.")
+    return FileResponse(f, media_type="audio/wav")
 
 
 @app.get("/api/jobs/{jid}")
