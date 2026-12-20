@@ -43,7 +43,7 @@ main { max-width: 1920px; margin: 0 auto; padding: 20px 24px 60px; display: grid
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 textarea { width: 100%; min-height: 330px; resize: vertical; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 14px; line-height: 1.6; }
-select, input[type=text], input[type=password] { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+select, input[type=text], input[type=password], input[type=number] { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
 select { max-width: 320px; }
 .meta { color: var(--muted); font-size: 13px; margin-top: 8px; overflow-wrap: anywhere; }
 .hint { color: var(--muted); font-size: 13px; margin: 6px 0; }
@@ -192,3 +192,5 @@ dialog.wide { width: min(720px, calc(100vw - 32px)); }
 
 .hint.warn { color: var(--warn); font-weight: 600; }
 #mcpTestOut .b-row { grid-template-columns: 160px 1fr; }
+.field.num { grid-template-columns: 96px 140px 1fr; }
+.field.num .hint { margin: 0; }

@@ -159,7 +159,7 @@
     </div>
     <p id="azMsg" class="hint"></p>
     <p id="cloudUse" class="hint"></p>
-    <div class="field"><label for="cloudLimit">Ask first above</label><input id="cloudLimit" type="number" min="0" step="1000"> <span class="hint">characters per run (0 = never ask)</span></div>
+    <div class="field num"><label for="cloudLimit">Ask first above</label><input id="cloudLimit" type="number" min="0" step="1000"> <span class="hint">characters a run (0 = never ask)</span></div>
     <div class="row"><button type="button" id="cloudLimitSave" class="btn">Save limit</button></div>
     <p id="cloudMsg" class="hint"></p>
 
@@ -190,7 +190,7 @@
 
     <h3>Old backups</h3>
     <p class="hint">Each update keeps a copy of the files it replaced, and Connect keeps a copy of Claude's settings file. Clean up removes the older ones and keeps the newest of each kind.</p>
-    <div class="field"><label for="keepBackups">Keep the newest</label><input id="keepBackups" type="number" min="1" max="50" value="5"></div>
+    <div class="field num"><label for="keepBackups">Keep the newest</label><input id="keepBackups" type="number" min="1" max="50" value="5"><span class="hint">of each kind</span></div>
     <p id="cleanInfo" class="hint"></p>
     <div class="row"><button type="button" id="cleanRun" class="btn ghost">Clean up</button></div>
     <p id="cleanMsg" class="hint"></p>
