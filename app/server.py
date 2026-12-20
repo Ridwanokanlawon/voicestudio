@@ -31,7 +31,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import audio, captions, clipsheet, engines, extras, profiles, pron, safecheck, settings, setup_runner, sysinfo, textproc, updater
+from . import audio, captions, cloudcost, clipsheet, engines, extras, housekeeping, profiles, pron, safecheck, settings, setup_runner, sysinfo, textproc, updater
 from .engines.base import EngineError
 from .paths import ASSETS, DATA, DATA_SHARED, ROOT, SESSIONS, STATIC, installed_copy, log_dir, new_out_dir, out_root, version
 
@@ -288,6 +288,17 @@ def write_captions(groups, out, stem, duration):
         return None, None, "Captions could not be written (see the log)."
 
 
+def cost_gate(eng, voice, vlabel, texts, confirmed):
+    """A cloud run above the confirm limit is refused until the user accepts the cost (HTTP 402)."""
+    if eng.kind != "cloud":
+        return None
+    info = cloudcost.summary(cloudcost.chars_for(texts), voice, vlabel)
+    if info["needs_confirm"] and not confirmed:
+        fail(402, info["message"] + f" That is above your confirm limit of {info['confirm_limit']:,} characters, "
+                  "so nothing was sent. Confirm the cost to start it.")
+    return info
+
+
 def cloud_gate():
     """No queue, no retry: a cloud request made too soon is simply refused."""
     wait = CLOUD_MIN_GAP - (time.time() - _last_cloud["t"])
@@ -312,6 +323,10 @@ def work(job, s, eng, targets, variation, note=""):
         chunks, sr = eng.synth_script(items, s["voice"], rate=s["rate"], pause_ms=s["pause_ms"],
                                       params=s.get("params") or {})
         _last_cloud["t"] = time.time()
+        try:
+            cloudcost.add(sum(len(it["text"]) for it in items))
+        except Exception:
+            log.warning("Cloud usage could not be counted\n%s", traceback.format_exc())
         words = getattr(eng, "last_words", None)
         for k, (i, a) in enumerate(zip(targets, chunks)):
             all_s[i]["words"] = words[k] if isinstance(words, list) and len(words) == len(targets) else None
@@ -412,7 +427,7 @@ def run_batch(job, sessions, eng, on_done=None, pace=0.0):
                     job["done"] = n + 1
                     job.update(status="error", session=None, error=res["error"],
                                message=f"Stopped at {s['label']}: the cloud service refused or failed. Nothing more was sent. "
-                                       "Fix the cause, then run the rest with only.")
+                                       "Fix the cause, then run it again with Resume (same folder) to make only the missing clips.")
                     return
             job["done"] = n + 1
         bad = sum(1 for r in job["results"] if r["state"] == "error")
@@ -467,6 +482,7 @@ class GenBody(BaseModel):
     params: dict = {}
     episode: str = ""
     if_exists: str = "ask"          # copy to the video folder when the file is already there: ask | version | overwrite | skip
+    confirm_cost: bool = False      # the user accepted the cloud cost shown to them
 
 
 class BatchBody(BaseModel):
@@ -500,6 +516,8 @@ class ClipBody(BaseModel):
     only: list[str] = []           # re-record just these file names (empty = every row)
     subtitles: bool = False        # also save a .srt subtitle file beside each MP3
     cloud_paced: bool = False      # allow a cloud voice: paced, capped, stops at the first failure
+    resume: bool = False           # skip rows whose MP3 is already in out_dir, make the rest
+    confirm_cost: bool = False     # the user accepted the cloud cost shown to them
 
 
 class EstimateBody(BaseModel):
@@ -612,6 +630,7 @@ def state():
             "installed": str(inst) if inst else "", "is_installed_copy": bool(inst and inst.resolve() == ROOT.resolve()),
             "pronunciations": pron.table(), "chunks_dir": extras.chunks_dir(),
             "presets": extras.presets(), "last_preset": p.get("last_preset", ""),
+            "cloud_usage": cloudcost.state(), "keep_backups": housekeeping.keep_count(),
             "profiles": {"passage": profiles.PASSAGE, "consent": profiles.CONSENT,
                          "min_s": profiles.MIN_S, "max_s": profiles.MAX_S}}
 
@@ -721,6 +740,7 @@ def generate(b: GenBody):
     usable(eng)
     vlabel, ref = resolve_voice(eng, b.voice)
     s = new_session(eng, b, b.text, b.label, vlabel, ref, b.preview, b.episode, b.if_exists)
+    cost_gate(eng, b.voice, vlabel, [it["text"] for it in sents(s)], b.confirm_cost or b.preview)
     return start_job(s, eng, list(range(len(sents(s)))))
 
 
@@ -795,10 +815,10 @@ def clips_generate(b: ClipBody):
         missing = sorted(wanted - {c["file"].lower() for c in clips})
         if missing:
             fail(400, "No row has this file name: " + ", ".join(missing) + ". Check the spelling in the file column.")
+    if b.resume and not b.out_dir.strip():
+        fail(400, "Resume needs the folder of the earlier run, so it can see which clips are already made.")
     if len(clips) > 300:
         fail(400, "More than 300 clips in one go. Split the sheet and run it in parts.")
-    if cloud and len(clips) > CLOUD_CLIP_MAX:
-        fail(400, f"A cloud voice takes at most {CLOUD_CLIP_MAX} clips per run. Run the sheet in parts with only.")
     def slug(s):   # a title part safe for a folder name: letters, digits and dashes only
         return re.sub(r"[^A-Za-z0-9]+", "-", s).strip("-")[:30] or "x"
     voice_name = next((v["label"] for v in eng.voice_list() if v["id"] == b.voice), b.voice)
@@ -814,11 +834,19 @@ def clips_generate(b: ClipBody):
         probe.unlink()
     except OSError as e:
         fail(400, f"That folder cannot be written to: {e}")
+    skipped = []
+    if b.resume:
+        skipped = [c["file"] for c in clips if (out / (c["file"] + ".mp3")).exists()]
+        clips = [c for c in clips if not (out / (c["file"] + ".mp3")).exists()]
+        if not clips:
+            fail(400, f"Nothing to resume: all {len(skipped)} clips are already in that folder.")
+    if cloud and len(clips) > CLOUD_CLIP_MAX:
+        fail(400, f"A cloud voice takes at most {CLOUD_CLIP_MAX} clips per run. Run the sheet in parts with only.")
     wanted_files = [c["file"] + ".mp3" for c in clips] + ([c["file"] + ".srt" for c in clips] if b.subtitles else [])
     existing = [n for n in wanted_files if (out / n).exists()]
     if existing and not b.overwrite:
         fail(409, f"{len(existing)} file(s) already in that folder, for example {existing[0]}. "
-                  "Choose another folder, or allow overwrite.")
+                  "Choose another folder, allow overwrite, or resume to make only the missing clips.")
 
     # voices: the default one, or a different one named in the voice column of a row
     def find_voice(name):
@@ -829,6 +857,7 @@ def clips_generate(b: ClipBody):
         fail(400, "These voice names are not in this engine's voice list: " + ", ".join(unknown) +
                   ". Use the voice's name as the Voice list shows it, or leave the voice column empty.")
     default_label, default_ref = resolve_voice(eng, b.voice)
+    cost = cost_gate(eng, b.voice, default_label, [c["text"] for c in clips], b.confirm_cost)
     cache = {}
 
     def voice_for(c):
@@ -849,8 +878,10 @@ def clips_generate(b: ClipBody):
     if not busy.acquire(blocking=False):
         fail(409, "A generation is already running. Wait for it to finish.")
     job = {"id": uuid.uuid4().hex[:12], "kind": "batch", "noun": "clip", "status": "running",
-           "total": len(sessions), "done": 0, "current": None, "message": "Starting", "error": None,
+           "total": len(sessions), "done": 0, "current": None, "error": None,
+           "message": f"Starting ({len(skipped)} already made, skipped)" if skipped else "Starting",
            "session": None, "folder": str(out), "warnings": [p for p in res["problems"] if "sheet says" in p],
+           "skipped": skipped, "cloud": cost,
            "results": [{"episode": c["file"], "title": c["when"], "state": "pending"} for c in clips]}
     jobs[job["id"]] = job
 
@@ -896,7 +927,12 @@ def estimate(b: EstimateBody):
     if not match:
         return {"empty": True}
     rate, pause_ms, gap_ms = clamp(b)
-    return extras.estimate(b.text, eng, b.voice, match["label"], rate, pause_ms, gap_ms, b.target)
+    out = extras.estimate(b.text, eng, b.voice, match["label"], rate, pause_ms, gap_ms, b.target)
+    if eng.kind == "cloud" and not out.get("empty"):
+        texts = [it["text"] for it in textproc.split_script(b.text) if it["type"] == "s"]
+        out["cloud"] = cloudcost.summary(cloudcost.chars_for(texts), b.voice, match["label"])
+        out["message"] += " " + out["cloud"]["message"]
+    return out
 
 
 # ---------------------------------------------------------------- presets, voices, pronunciations, folders
@@ -1337,6 +1373,51 @@ def mcp_extension():
         return mcpconnect.open_extension()
     except mcpconnect.McpError as e:
         fail(400, str(e))
+
+
+@app.get("/api/mcp/connectors")
+def mcp_connectors():
+    """Which connector copies Claude has started, and whether any is older than this app."""
+    from . import mcpconnect
+    return mcpconnect.connectors()
+
+
+@app.post("/api/mcp/test")
+def mcp_test():
+    """Start the connector as Claude would and check it end to end. Read-only."""
+    from . import mcpconnect
+    try:
+        return mcpconnect.self_test()
+    except mcpconnect.McpError as e:
+        fail(400, str(e))
+
+
+class LimitBody(BaseModel):
+    value: int
+
+
+@app.get("/api/cloud/usage")
+def cloud_usage():
+    return cloudcost.state()
+
+
+@app.post("/api/cloud/settings")
+def cloud_settings(b: LimitBody):
+    return cloudcost.state() | {"confirm_limit": cloudcost.set_confirm_limit(b.value)}
+
+
+@app.get("/api/housekeeping")
+def housekeeping_list(keep: Optional[int] = None):
+    return housekeeping.candidates(keep)
+
+
+@app.post("/api/housekeeping")
+def housekeeping_run(b: LimitBody):
+    if busy.locked() or setup_runner.S["running"]:
+        fail(409, "Wait for the current work to finish first.")
+    keep = max(1, min(int(b.value), 50))
+    settings.set_prefs(keep_backups=keep)
+    return housekeeping.clean(keep)
 
 
 @app.post("/api/mcp/disconnect")

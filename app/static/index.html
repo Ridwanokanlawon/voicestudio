@@ -158,6 +158,10 @@
       <button type="button" id="azForget" class="btn ghost">Remove key</button>
     </div>
     <p id="azMsg" class="hint"></p>
+    <p id="cloudUse" class="hint"></p>
+    <div class="field"><label for="cloudLimit">Ask first above</label><input id="cloudLimit" type="number" min="0" step="1000"> <span class="hint">characters per run (0 = never ask)</span></div>
+    <div class="row"><button type="button" id="cloudLimitSave" class="btn">Save limit</button></div>
+    <p id="cloudMsg" class="hint"></p>
 
     <h3>Claude</h3>
     <p class="hint">Lets Claude Desktop start voiceovers and check clips in this app. Voice Studio must be open while Claude uses it. Restart Claude Desktop after connecting or disconnecting.</p>
@@ -166,7 +170,10 @@
       <button type="button" id="mcpConnect" class="btn primary">Connect to Claude</button>
       <button type="button" id="mcpDisconnect" class="btn ghost" hidden>Disconnect</button>
       <button type="button" id="mcpExtension" class="btn ghost">Add as Claude extension</button>
+      <button type="button" id="mcpTest" class="btn">Test connection</button>
     </div>
+    <p id="mcpConn" class="hint"></p>
+    <div id="mcpTestOut" class="batch" hidden></div>
     <p id="mcpMsg" class="hint"></p>
 
     <h3>Updates</h3>
@@ -180,6 +187,13 @@
       <button type="button" id="upApply" class="btn primary" hidden>Install update</button>
     </div>
     <p id="upMsg" class="hint"></p>
+
+    <h3>Old backups</h3>
+    <p class="hint">Each update keeps a copy of the files it replaced, and Connect keeps a copy of Claude's settings file. Clean up removes the older ones and keeps the newest of each kind.</p>
+    <div class="field"><label for="keepBackups">Keep the newest</label><input id="keepBackups" type="number" min="1" max="50" value="5"></div>
+    <p id="cleanInfo" class="hint"></p>
+    <div class="row"><button type="button" id="cleanRun" class="btn ghost">Clean up</button></div>
+    <p id="cleanMsg" class="hint"></p>
 
     <h3>About</h3>
     <p class="hint" id="about"></p>

@@ -189,3 +189,6 @@ dialog.wide { width: min(720px, calc(100vw - 32px)); }
 #chunksDir { width: 100%; }
 #presetSel { max-width: 190px; }
 @media (max-width: 760px) { .pair { grid-template-columns: 1fr; } }
+
+.hint.warn { color: var(--warn); font-weight: 600; }
+#mcpTestOut .b-row { grid-template-columns: 160px 1fr; }

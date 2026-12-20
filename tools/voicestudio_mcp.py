@@ -6,8 +6,11 @@ it runs with the app's own Python and needs no extra installs.
   * Episode voiceovers and presets go through tools\\voicestudio_cli.py. That
     script already holds the app's safety rules: cloud voices get one request
     per run and are never retried, and the voice-safe check runs first.
-  * Clip sheets call the running app on 127.0.0.1. The app itself refuses
-    cloud voices for clip sheets, so no rule is skipped here.
+  * Clip sheets, settings and history call the running app on 127.0.0.1. The
+    app itself applies the cloud rules (paced cloud mode, the cost limit that
+    needs confirm_cost), so no rule is skipped here.
+  * Each start and each tool call is noted in data/mcp_seen.json, so the app
+    can warn when Claude is still running a connector older than the app.
 
 Voice Studio must be running for any tool to work. Nothing is sent anywhere
 else: every request goes to this PC only.
@@ -17,6 +20,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import traceback
 import urllib.error
 import urllib.parse
@@ -35,6 +39,57 @@ try:
     VERSION = (APP / "VERSION").read_text(encoding="utf-8").strip()
 except OSError:
     VERSION = "unknown"
+
+
+def _data_dir():
+    """The app's data folder, found the same way the app finds it."""
+    env = os.environ.get("VOICESTUDIO_DATA")
+    if env:
+        return Path(env)
+    local = os.environ.get("LOCALAPPDATA")
+    if local and (Path(local) / "VoiceStudio" / "app" / "server.py").exists():
+        return Path(local) / "VoiceStudio" / "data"
+    return APP / "data"
+
+
+SEEN = _data_dir() / "mcp_seen.json"
+STARTED = time.time()
+CLIENT = {"name": "unknown"}
+VIA = "extension" if os.environ.get("VOICESTUDIO_DIR") else "config"
+
+
+def seen():
+    """Note that this connector copy is running, so the app can tell when Claude uses an old one."""
+    if os.environ.get("VOICESTUDIO_MCP_SELFTEST"):
+        return
+    try:
+        rows = json.loads(SEEN.read_text(encoding="utf-8")) if SEEN.exists() else []
+        rows = rows if isinstance(rows, list) else []
+    except Exception:
+        rows = []
+    me = {"pid": os.getpid(), "client": CLIENT["name"], "via": VIA, "version": VERSION,
+          "started": STARTED, "last": time.time()}
+    rows = [r for r in rows if isinstance(r, dict) and r.get("pid") != me["pid"]] + [me]
+    rows = sorted(rows, key=lambda r: r.get("last", 0))[-20:]
+    try:
+        SEEN.parent.mkdir(parents=True, exist_ok=True)
+        tmp = SEEN.with_name(SEEN.name + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(rows, indent=2), encoding="utf-8")
+        os.replace(tmp, SEEN)
+    except OSError:
+        pass
+
+
+def stale_note():
+    """This process keeps the tool list it started with. Say so when the app has been updated since."""
+    try:
+        now = (APP / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if now and now != VERSION:
+        return (f"This Voice Studio connector is version {VERSION}, but the app is now {now}. Restart the Voice Studio "
+                "connector in Claude (or quit and reopen Claude) to load the new tools.")
+    return None
 
 
 class ToolError(Exception):
@@ -121,6 +176,8 @@ def t_generate_episode(a):
         args.append("--no-mp3")
     if a.get("accept_warnings"):
         args.append("--accept-warnings")
+    if a.get("confirm_cost"):
+        args.append("--confirm-cost")
     return run_cli(args)
 
 
@@ -164,6 +221,8 @@ def t_generate_clips(a):
         "only": a.get("only") or [],
         "subtitles": bool(a.get("subtitles", False)),
         "cloud_paced": bool(a.get("cloud_paced", False)),
+        "resume": bool(a.get("resume", False)),
+        "confirm_cost": bool(a.get("confirm_cost", False)),
     }
     job = http("/api/clips/generate", body)
     if not job.get("id"):
@@ -175,6 +234,47 @@ def t_generate_clips(a):
 
 def t_job_status(a):
     return http("/api/jobs/" + urllib.parse.quote(req(a, "job_id"), safe=""))
+
+
+def t_set_pronunciations(a):
+    """Add, change or remove words in the pronunciation list. The app checks every row, as the Settings tab does."""
+    add = a.get("add") or []
+    remove = {str(w).strip().lower() for w in (a.get("remove") or []) if str(w).strip()}
+    if not add and not remove:
+        raise ToolError("Give words to add or to remove.")
+    rows = [list(r) for r in (http("/api/state").get("pronunciations") or [])]
+    before = {r[0].lower(): r[1] for r in rows}
+    asked = []
+    for item in add:
+        if isinstance(item, dict):
+            w, say = str(item.get("word", "")).strip(), str(item.get("say", "")).strip()
+        elif isinstance(item, (list, tuple)) and len(item) == 2:
+            w, say = str(item[0]).strip(), str(item[1]).strip()
+        else:
+            raise ToolError("Each item in add needs a word and how to say it.")
+        if not w or not say:
+            raise ToolError("Each item in add needs a word and how to say it.")
+        asked.append([w, say])
+    keys = {w.lower() for w, _ in asked} | remove
+    rows = [r for r in rows if r[0].lower() not in keys] + asked
+    saved = http("/api/settings/pronunciations", {"rows": rows})
+    table = saved.get("rows", saved) if isinstance(saved, dict) else saved
+    table = table if isinstance(table, list) else []
+    after = {r[0].lower(): r[1] for r in table}
+    refused = [w for w, say in asked if after.get(w.lower()) != say]
+    return {"ok": True,
+            "added": [w for w, _ in asked if w.lower() not in before and w.lower() in after],
+            "changed": [w for w, say in asked if w.lower() in before and after.get(w.lower()) == say],
+            "removed": sorted(w for w in remove if w in before and w not in after),
+            "not_found": sorted(w for w in remove if w not in before),
+            "refused": refused,
+            "note": ("Refused rows break the app's rules: a word up to 60 characters, its spoken form up to 120, "
+                     "and at most 300 rows.") if refused else "",
+            "count": len(table)}
+
+
+def t_cloud_usage(a):
+    return {"ok": True, **(http("/api/cloud/usage") or {})}
 
 
 def t_get_settings(a):
@@ -238,7 +338,8 @@ TOOLS = [
                      "from a file with several, or all_episodes for every episode (local engines only). Cloud voices "
                      "send exactly one request per call; the voice-safe check runs first and stops the run on warnings "
                      "unless accept_warnings is true. Can take minutes. If the file is already in the video folder, "
-                     "if_exists decides what happens."),
+                     "if_exists decides what happens. A cloud run above the confirm limit is refused with its characters and "
+                     "cost until confirm_cost is true: ask the user first."),
      "inputSchema": schema({
          "preset": {"type": "string", "description": "Preset name, for example 'WCGW - Harry'."},
          "script_path": {"type": "string", "description": "Script file: .txt, .md or .docx."},
@@ -250,6 +351,7 @@ TOOLS = [
                        "description": "When the file already exists in the video folder. Default version (keeps the old one as _v2)."},
          "mp3": {"type": "boolean", "description": "Also save an MP3. Omit to use the preset's setting."},
          "accept_warnings": {"type": "boolean", "description": "Send to a cloud voice even if the voice-safe check has warnings."},
+         "confirm_cost": {"type": "boolean", "description": "The user has agreed to the cloud cost the app reported. Only set after asking them."},
      }, ["preset", "script_path"]), "annotations": WRITE, "handler": t_generate_episode},
     {"name": "voicestudio_save_preset",
      "description": "Save a preset (name, engine, voice, speed, pauses). An existing preset with the same name is kept unless replace is true.",
@@ -269,7 +371,9 @@ TOOLS = [
     {"name": "voicestudio_generate_clips",
      "description": ("Generate one audio file per row of a clip sheet. Local engines run as fast as they can. A cloud "
                      "voice (azure) needs cloud_paced: true and then sends one request every 4 seconds, at most 60 clips "
-                     "per run, and stops at the first failure with no retries; use only to run the rest. Starts a "
+                     "per run, and stops at the first failure with no retries; run it again with resume: true and the same "
+                     "out_dir to make only the clips that are missing. A cloud run above the confirm limit is refused "
+                     "until confirm_cost is true: show the user the characters and cost from the refusal first. Starts a "
                      "background job and returns its job_id straight away; check progress with voicestudio_job_status. "
                      "Refuses to overwrite files unless overwrite is true."),
      "inputSchema": schema({
@@ -279,6 +383,8 @@ TOOLS = [
          "only": {"type": "array", "items": {"type": "string"}, "description": "Re-record just these file names."},
          "subtitles": {"type": "boolean", "description": "Also save an .srt beside each file."},
          "cloud_paced": {"type": "boolean", "description": "Allow a cloud voice: paced at one request every 4 s, at most 60 clips, stops at the first failure."},
+         "resume": {"type": "boolean", "description": "Skip clips whose MP3 is already in out_dir and make the rest. Needs out_dir."},
+         "confirm_cost": {"type": "boolean", "description": "The user has agreed to the cloud cost the app reported. Only set after asking them."},
      }, ["path", "engine", "voice"]), "annotations": WRITE, "handler": t_generate_clips},
     {"name": "voicestudio_job_status",
      "description": "Check a background job (for example a clip job) from voicestudio_generate_clips: its status, progress and any error.",
@@ -298,6 +404,20 @@ TOOLS = [
     {"name": "voicestudio_get_session",
      "description": "Read one saved session (a past generation) by its session_id.",
      "inputSchema": schema({"session_id": {"type": "string"}}, ["session_id"]), "annotations": READ, "handler": t_get_session},
+    {"name": "voicestudio_set_pronunciations",
+     "description": ("Change the pronunciation list: add or replace words (written form and how to say it) and remove "
+                     "words. The change applies to every engine from the next generation on. The app checks each row "
+                     "the same way the Settings tab does."),
+     "inputSchema": schema({
+         "add": {"type": "array", "description": "Words to add or replace.",
+                 "items": {"type": "object", "properties": {"word": {"type": "string"}, "say": {"type": "string"}},
+                           "required": ["word", "say"], "additionalProperties": False}},
+         "remove": {"type": "array", "items": {"type": "string"}, "description": "Written forms to remove."},
+     }), "annotations": {"readOnlyHint": False, "destructiveHint": True}, "handler": t_set_pronunciations},
+    {"name": "voicestudio_cloud_usage",
+     "description": ("How many characters this app has sent to Azure this month, the free allowance left, the list "
+                     "prices, and the size above which a cloud run needs confirm_cost."),
+     "inputSchema": schema(), "annotations": READ, "handler": t_cloud_usage},
 ]
 BY_NAME = {t["name"]: t for t in TOOLS}
 
@@ -337,6 +457,8 @@ def handle(msg):
     if id_ is None:                              # notifications (for example notifications/initialized): no reply
         return
     if method == "initialize":
+        CLIENT["name"] = str((params.get("clientInfo") or {}).get("name") or "unknown")[:60]
+        seen()
         reply(id_, {"protocolVersion": params.get("protocolVersion", PROTOCOL),
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": "voicestudio", "version": VERSION}})
@@ -345,7 +467,11 @@ def handle(msg):
     elif method == "tools/list":
         reply(id_, {"tools": [{k: v for k, v in t.items() if k != "handler"} for t in TOOLS]})
     elif method == "tools/call":
+        seen()
         res = call_tool(params.get("name", ""), params.get("arguments"))
+        note = stale_note()
+        if note and isinstance(res, dict):
+            res["connector_warning"] = note
         reply(id_, {"content": [{"type": "text", "text": json.dumps(res, indent=2, ensure_ascii=False)}],
                     "isError": res.get("ok") is False})
     else:

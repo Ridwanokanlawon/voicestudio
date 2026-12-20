@@ -13,7 +13,7 @@ async function api(path, opts = {}) {
   reach(true);
   let data = null;
   try { data = await r.json(); } catch (e) { /* no body */ }
-  if (!r.ok) throw new Error((data && data.detail) || `Error ${r.status}`);
+  if (!r.ok) { const err = new Error((data && data.detail) || `Error ${r.status}`); err.status = r.status; throw err; }
   return data;
 }
 function el(tag, props = {}, ...kids) {
@@ -187,9 +187,25 @@ $("clipsBtn").onclick = async () => {
   const billed = e.kind === "cloud" ? "\nThis is a cloud voice, so the provider bills for every character sent." : "";
   if (!confirm(`${what}${subs ? "\nSubtitle files (.srt) are saved beside each MP3." : ""}${billed}${more}`)) return;
   try {
-    const job = await api("/api/clips/generate", { body: { text, engine: e.id, voice: S.voice[e.id], rate: +$("rate").value,
+    const body = { text, engine: e.id, voice: S.voice[e.id], rate: +$("rate").value,
       pause_ms: +$("pause").value, gap_ms: +$("gap").value, params: paramValues(e), out_dir: out,
-      overwrite: only.length > 0, mp3: true, only, subtitles: subs } });
+      overwrite: only.length > 0, mp3: true, only, subtitles: subs };
+    let job;
+    for (;;) {
+      try { job = await api("/api/clips/generate", { body }); break; }
+      catch (x) {
+        if (x.status === 402 && !body.confirm_cost) {
+          if (!confirm(x.message.replace("Confirm the cost to start it.", "") + "\n\nStart it and accept this cost?")) return;
+          body.confirm_cost = true; continue;
+        }
+        if (x.status === 409 && /already in that folder/.test(x.message) && !body.resume && !only.length && out) {
+          if (!confirm(x.message + "\n\nResume: keep those files and make only the clips that are missing?")) return;
+          body.resume = true; continue;
+        }
+        throw x;
+      }
+    }
+    if (job.folder) store.set("vs-clips-dir", job.folder);
     S.job = job.id; syncControls(); $("progress").hidden = false;
     const tick = async () => {
       let j; try { j = await api("/api/jobs/" + job.id); } catch (x) { j = { status: "error", error: x.message, total: 1, done: 0, results: [] }; }
@@ -406,10 +422,17 @@ async function generate(preview) {
     if (check.length && !(await confirmCloud(check))) return;
   }
   try {
-    const job = await api("/api/generate", { body: {
+    const body = {
       text, engine: e.id, voice: S.voice[e.id], rate: +$("rate").value, pause_ms: +$("pause").value,
       gap_ms: +$("gap").value, preview, mp3: $("mp3").checked, label: S.label, params: paramValues(e),
-      episode: preview ? "" : episodeCode(), if_exists: "ask" } });
+      episode: preview ? "" : episodeCode(), if_exists: "ask" };
+    let job;
+    try { job = await api("/api/generate", { body }); }
+    catch (x) {
+      if (x.status !== 402) throw x;
+      if (!confirm(x.message.replace("Confirm the cost to start it.", "") + "\n\nStart it and accept this cost?")) return;
+      job = await api("/api/generate", { body: { ...body, confirm_cost: true } });
+    }
     watch(job, preview);
   } catch (err) { showError(err.message); }
 }
@@ -645,7 +668,7 @@ async function loadHistory() {
 }
 
 /* ---------- settings ---------- */
-function openSettings(tab) { showTab(tab || "general"); renderVoiceToggles(); renderPron(S.pron); $("chunksDir").value = S.chunksDir; loadMcp(); $("settingsDlg").showModal(); }
+function openSettings(tab) { showTab(tab || "general"); renderVoiceToggles(); renderPron(S.pron); $("chunksDir").value = S.chunksDir; loadMcp(); loadCloud(); loadClean(); $("settingsDlg").showModal(); }
 
 // Claude Desktop connection (Settings, General)
 const mcpMsg = (t) => { $("mcpMsg").textContent = t; };
@@ -660,7 +683,65 @@ function drawMcp(s) {
 }
 async function loadMcp() {
   try { drawMcp(await api("/api/mcp")); } catch (e) { $("mcpState").textContent = e.message; }
+  try {
+    const c = await api("/api/mcp/connectors");
+    const box = $("mcpConn"); box.textContent = c.message; box.classList.toggle("warn", c.stale);
+  } catch (e) { $("mcpConn").textContent = ""; }
 }
+$("mcpTest").onclick = async () => {
+  const box = $("mcpTestOut"); box.hidden = false; box.replaceChildren(el("div", { text: "Testing the connector. This takes a few seconds." }));
+  $("mcpTest").disabled = true;
+  try {
+    const r = await api("/api/mcp/test", { body: {} });
+    box.replaceChildren(...r.steps.map((st) => el("div", { class: "b-row" + (st.ok ? "" : " bad") },
+      el("b", { text: (st.ok ? "OK  " : "FAILED  ") + st.step }), el("span", { text: st.detail || "" }))),
+      el("p", { class: "hint", text: r.message }));
+  } catch (e) { box.replaceChildren(el("div", { class: "b-row bad", text: e.message })); }
+  finally { $("mcpTest").disabled = false; loadMcp(); }
+};
+
+// Azure usage and the confirm limit (Settings, General)
+async function loadCloud() {
+  try {
+    const u = await api("/api/cloud/usage");
+    $("cloudUse").textContent = `This month this app has sent ${u.month_used.toLocaleString()} characters to Azure ` +
+      `(${Math.max(0, u.free_monthly - u.month_used).toLocaleString()} of the ${u.free_monthly.toLocaleString()} free neural characters left). ` +
+      `List prices: $${u.prices.neural} per million characters, $${u.prices.hd} for HD voices. Counted on this PC only; your Azure bill is the final word.`;
+    $("cloudLimit").value = u.confirm_limit;
+  } catch (e) { $("cloudUse").textContent = e.message; }
+}
+$("cloudLimitSave").onclick = async () => {
+  try { const r = await api("/api/cloud/settings", { body: { value: Math.max(0, parseInt($("cloudLimit").value || "0", 10)) } });
+    $("cloudLimit").value = r.confirm_limit;
+    $("cloudMsg").textContent = r.confirm_limit ? `A cloud run above ${r.confirm_limit.toLocaleString()} characters now asks first.` : "Cloud runs no longer ask about cost first.";
+  } catch (e) { $("cloudMsg").textContent = e.message; }
+};
+
+// Old backups (Settings, General)
+async function loadClean() {
+  const keep = Math.max(1, parseInt($("keepBackups").value || S.keepBackups || 5, 10));
+  try {
+    const r = await api("/api/housekeeping?keep=" + keep);
+    $("cleanInfo").textContent = r.items.length ? `${r.items.length} old backup(s), ${r.total_mb} MB, can be removed.` : "Nothing to clean up.";
+    $("cleanRun").disabled = !r.items.length;
+    return r;
+  } catch (e) { $("cleanInfo").textContent = e.message; return null; }
+}
+$("keepBackups").onchange = () => loadClean();
+$("cleanRun").onclick = async () => {
+  const keep = Math.max(1, parseInt($("keepBackups").value || "5", 10));
+  const r = await loadClean();
+  if (!r || !r.items.length) return;
+  const list = r.items.slice(0, 8).map((i) => `- ${i.what}: ${i.path} (${i.mb} MB)`).join("\n");
+  if (!confirm(`Delete ${r.items.length} old backup(s), ${r.total_mb} MB? The newest ${keep} of each kind are kept.\n\n${list}` +
+    (r.items.length > 8 ? `\n...and ${r.items.length - 8} more` : "") + "\n\nThey are deleted for good, not moved to the Recycle Bin.")) return;
+  try {
+    const out = await api("/api/housekeeping", { body: { value: keep } });
+    $("cleanMsg").textContent = out.failed.length ? `Deleted ${out.deleted.length}. Could not delete: ${out.failed.join("; ")}` : `Deleted ${out.deleted.length} old backup(s).`;
+    S.keepBackups = keep;
+  } catch (e) { $("cleanMsg").textContent = e.message; }
+  loadClean();
+};
 $("mcpConnect").onclick = async () => {
   mcpMsg("Connecting");
   try { const r = await api("/api/mcp/connect", { body: {} }); drawMcp(r); mcpMsg(r.message); }
@@ -1043,6 +1124,7 @@ async function refresh() {
     (st.data_shared ? ". That is the installed app's data folder: this copy shares it, so everything stays in one place." : ".") +
     (st.installed && !st.is_installed_copy ? ` The installed app is in ${st.installed}; updates from GitHub go there when you update from inside the installed app.` : "");
   S.pron = st.pronunciations; S.chunksDir = st.chunks_dir; S.presets = st.presets;
+  S.keepBackups = st.keep_backups || 5; $("keepBackups").value = S.keepBackups;
   if (!S.presetInit) { S.presetInit = true; S.preset = st.last_preset || ""; }
   renderPresets(); episodeNote();
   S.prof = st.profiles;

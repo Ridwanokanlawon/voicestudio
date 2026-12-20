@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from .paths import ROOT
+from .paths import DATA, ROOT, version
 
 NAME = "voicestudio"
 
@@ -132,3 +132,92 @@ def disconnect() -> dict:
         data["mcpServers"] = servers
         _write(path, data)
     return status() | {"message": "Disconnected. Restart Claude Desktop to apply this."}
+
+
+# ---------------------------------------------------------------- which copy Claude is running
+SEEN = DATA / "mcp_seen.json"      # written by tools\voicestudio_mcp.py each time Claude starts or uses it
+
+
+def connectors() -> dict:
+    """The connector copies Claude has started, newest per route, and whether each is older than this app.
+    A connector that started before an update keeps its old tool list until Claude restarts it."""
+    try:
+        rows = json.loads(SEEN.read_text(encoding="utf-8"))
+        rows = rows if isinstance(rows, list) else []
+    except Exception:
+        rows = []
+    newest = {}
+    for r in rows:
+        if not isinstance(r, dict) or r.get("client") == "self-test":
+            continue
+        if r.get("last", 0) < time.time() - 7 * 86400:     # not used for a week: that route is gone
+            continue
+        key = (r.get("client") or "unknown", r.get("via") or "config")
+        if key not in newest or r.get("started", 0) > newest[key].get("started", 0):
+            newest[key] = r
+    app_v = version()
+    out = []
+    for r in sorted(newest.values(), key=lambda r: r.get("last", 0), reverse=True):
+        out.append({"client": r.get("client") or "unknown", "via": r.get("via") or "config",
+                    "version": r.get("version") or "unknown", "started": r.get("started"), "last": r.get("last"),
+                    "stale": (r.get("version") or "") != app_v})
+    stale = [c for c in out if c["stale"]]
+    if not out:
+        msg = "Claude has not started the Voice Studio connector yet."
+    elif stale:
+        msg = (f"Claude is running an older Voice Studio connector ({stale[0]['version']}; this app is {app_v}). "
+               "Restart the connector in Claude, or quit and reopen Claude, so it loads the new tools.")
+    else:
+        msg = f"Claude's connector is up to date ({app_v})."
+    return {"app_version": app_v, "connectors": out, "stale": bool(stale), "message": msg}
+
+
+def self_test(timeout: float = 60.0) -> dict:
+    """Start the connector the way Claude does, ask it for its tools, and call voicestudio_status once.
+    Read-only: nothing is generated and nothing is sent to a cloud service."""
+    import subprocess
+    if not _script().exists():
+        raise McpError("The Voice Studio MCP file is missing from this copy. Update Voice Studio first.")
+    msgs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+         "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "self-test"}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "voicestudio_status", "arguments": {}}},
+    ]
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    env = dict(os.environ, VOICESTUDIO_MCP_SELFTEST="1")
+    try:
+        p = subprocess.run([str(_python()), "-I", str(_script())], input="\n".join(json.dumps(m) for m in msgs) + "\n",
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, creationflags=flags, env=env)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "message": f"The connector did not answer within {timeout:.0f} seconds."}
+    except OSError as e:
+        return {"ok": False, "message": f"The connector could not be started: {e}"}
+    replies = {}
+    for line in (p.stdout or "").splitlines():
+        try:
+            m = json.loads(line)
+            replies[m.get("id")] = m
+        except Exception:
+            continue
+    init = (replies.get(1) or {}).get("result") or {}
+    tools = ((replies.get(2) or {}).get("result") or {}).get("tools") or []
+    call = (replies.get(3) or {}).get("result") or {}
+    status = {}
+    try:
+        status = json.loads((call.get("content") or [{}])[0].get("text") or "{}")
+    except Exception:
+        pass
+    steps = [
+        {"step": "Connector starts", "ok": bool(init), "detail": f"version {(init.get('serverInfo') or {}).get('version', '?')}" if init else (p.stderr or "").strip()[-300:]},
+        {"step": "Tools listed", "ok": bool(tools), "detail": f"{len(tools)} tools"},
+        {"step": "Status call", "ok": status.get("ok") is True,
+         "detail": f"app {status.get('version')}" if status.get("ok") else (status.get("error") or "no answer")},
+    ]
+    ok = all(s["ok"] for s in steps)
+    seen = connectors()
+    msg = ("The connector works: it starts, lists its tools and reaches this app." if ok
+           else "The connector test failed at: " + next(s["step"] for s in steps if not s["ok"]) + ".")
+    return {"ok": ok, "steps": steps, "tools": [t.get("name") for t in tools], "claude": seen,
+            "message": msg + " " + seen["message"]}

@@ -185,7 +185,8 @@ def cmd_generate(a):
                             "Edit the script, or run again with --accept-warnings to send it as it is.",
                    warnings=warnings, **base)
     est = call("/api/estimate", dict(common, text=text, target=a.target if a.target is not None else p.get("target", "")))
-    body = dict(common, text=text, label=label, episode="" if a.no_copy else episode, if_exists=a.if_exists)
+    body = dict(common, text=text, label=label, episode="" if a.no_copy else episode, if_exists=a.if_exists,
+                confirm_cost=bool(a.confirm_cost))
     job = wait(call("/api/generate", body), a.quiet)        # exactly one generate request, never repeated here
     s = job.get("session") or {}
     f = s.get("final") or {}
@@ -216,6 +217,7 @@ def main():
     g.add_argument("--mp3", dest="mp3", action="store_true", default=None, help="also save an MP3")
     g.add_argument("--no-mp3", dest="mp3", action="store_false", help="do not save an MP3")
     g.add_argument("--accept-warnings", action="store_true", help="send to a cloud voice even if the voice-safe check has warnings")
+    g.add_argument("--confirm-cost", action="store_true", help="send a cloud run that is above the app's confirm limit (the cost was accepted)")
     g.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
     for name, text in (("hide-voices", "hide voices so they are never offered or used"), ("show-voices", "show hidden voices again")):
         h = sub.add_parser(name, help=text)
