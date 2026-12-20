@@ -31,6 +31,41 @@ VOICES = {
 SR = 48000
 
 
+def added_voices() -> list:
+    """Voices picked from Azure's own list in Settings > Voices. Kept in data/prefs.json on this PC only."""
+    rows = settings.prefs().get("azure_voices")
+    return [r for r in rows if isinstance(r, dict) and r.get("id") and r.get("name")] if isinstance(rows, list) else []
+
+
+def voice_info(voice: str):
+    """The SSML details of a built-in or added voice, or None."""
+    if voice in VOICES:
+        return VOICES[voice]
+    for r in added_voices():
+        if r["id"] == voice:
+            return {"name": r["name"], "lang": r.get("lang") or "en-US", "plain": bool(r.get("plain")), "speed": 1.0}
+    return None
+
+
+def voice_id(short_name: str) -> str:
+    """'en-US-Ava:DragonHDLatestNeural' -> 'en-us-ava-dragonhdlatestneural' (safe in file names and lists)."""
+    return "".join(c if c.isalnum() or c == "-" else "-" for c in short_name.lower()).strip("-")
+
+
+def catalog_entry(v: dict) -> dict:
+    """One voice from Azure's voice list, in the shape the app uses."""
+    name = v.get("ShortName") or ""
+    plain = ":" in name                       # Dragon HD and MAI voices: limited SSML, no rate, one piece
+    hd = "dragonhd" in name.lower()
+    mai = ":mai" in name.lower()
+    label = (v.get("DisplayName") or v.get("LocalName") or name) + (" HD" if hd else " MAI" if mai else "")
+    gender = (v.get("Gender") or "").lower()
+    return {"id": voice_id(name), "name": name, "label": label, "lang": v.get("Locale") or "",
+            "locale_name": v.get("LocaleName") or v.get("Locale") or "", "gender": gender,
+            "note": ", ".join(x for x in (gender, v.get("LocaleName") or v.get("Locale") or "", "HD" if hd else "MAI" if mai else "") if x),
+            "plain": plain, "styles": v.get("StyleList") or [], "builtin": name.lower() in {b["name"].lower() for b in VOICES.values()}}
+
+
 def creds():
     return settings.get_secret("azure_key"), settings.get_secret("azure_region")
 
@@ -77,7 +112,13 @@ class Azure(Engine):
         self.last_words = None      # word timings of the last request, one list per item (for captions)
 
     def rate_fixed(self, voice):
-        return bool(VOICES.get(voice, {}).get("plain"))
+        return bool((voice_info(voice) or {}).get("plain"))
+
+    def voice_list(self):
+        have = {v["id"] for v in self.voices}
+        extra = [{"id": r["id"], "label": r.get("label") or r["name"], "note": r.get("note") or "added from Azure"}
+                 for r in added_voices() if r["id"] not in have]
+        return list(self.voices) + extra
 
     def status(self):
         key, region = creds()
@@ -89,13 +130,14 @@ class Azure(Engine):
         key, region = creds()
         if not key or not region:
             raise EngineError("Azure is not set up. Add your key and region in Settings.")
-        if voice not in VOICES:
+        info = voice_info(voice)
+        if info is None:
             raise EngineError(f"Unknown Azure voice '{voice}'")
         try:
             import azure.cognitiveservices.speech as sdk
         except ImportError:
             raise EngineError("The Azure Speech package is not installed. Run Setup.bat.")
-        ssml = build_ssml(items, VOICES[voice], rate, pause_ms)
+        ssml = build_ssml(items, info, rate, pause_ms)
         cfg = sdk.SpeechConfig(subscription=key, region=region)
         cfg.set_speech_synthesis_output_format(sdk.SpeechSynthesisOutputFormat.Raw48Khz16BitMonoPcm)
         marks, heard = {}, []
@@ -144,6 +186,26 @@ class Azure(Engine):
                 per[k].append([max(0.0, w[0] - t0), max(0.0, w[1] - t0), w[2]])
             self.last_words = per
         return [audio[cuts[i]:cuts[i + 1]] for i in range(len(items))], SR
+
+    def catalog(self) -> list:
+        """Every voice Azure offers in this region. Asks for the voice list only: no text is sent and no
+        characters are billed."""
+        key, region = creds()
+        if not key or not region:
+            raise EngineError("Add your Azure key and region first.")
+        req = urllib.request.Request(f"https://{region}.tts.speech.microsoft.com/cognitiveservices/voices/list",
+                                     headers={"Ocp-Apim-Subscription-Key": key})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                rows = json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                raise EngineError("Azure rejected the key for this region. Check both values.")
+            raise EngineError(f"Azure answered with error {e.code}.")
+        except Exception as e:
+            raise EngineError(f"Could not reach Azure: {e}")
+        out = [catalog_entry(v) for v in rows if isinstance(v, dict) and v.get("ShortName")]
+        return sorted(out, key=lambda v: (v["lang"], v["label"].lower()))
 
     def test(self, key=None, region=None):
         """Checks the key without sending any script text: asks for the voice list."""

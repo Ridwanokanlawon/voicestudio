@@ -78,21 +78,40 @@ def set_confirm_limit(n: int) -> int:
     return n
 
 
+def plan() -> str:
+    """'standard' (S0, pay as you go: billed from the first character) or 'free' (F0: 500,000 neural characters
+    a month). Standard is the default, so a cost is never shown as lower than it is."""
+    p = settings.prefs().get("azure_plan")
+    return p if p in ("standard", "free") else "standard"
+
+
+def set_plan(p: str) -> str:
+    if p not in ("standard", "free"):
+        raise ValueError("The plan is 'standard' or 'free'.")
+    settings.set_prefs(azure_plan=p)
+    return p
+
+
 def summary(chars: int, voice: str, label: str = "") -> dict:
     used = month_used()
     usd = cost(chars, voice, label)
     t = tier(voice, label)
-    free_left = max(0, FREE_MONTHLY - used) if t == "neural" else 0
+    free = plan() == "free" and t == "neural"
+    free_left = max(0, FREE_MONTHLY - used) if free else 0
     limit = confirm_limit()
     price = f"about ${usd:.2f}" if usd >= 0.01 else "under $0.01"
-    msg = (f"Sends about {chars:,} characters to Azure ({price} at list price"
-           + (f"; {free_left:,} of the {FREE_MONTHLY:,} free characters are left this month" if t == "neural"
-              else "; HD voices are not in the free tier") + ").")
-    return {"chars": chars, "usd": usd, "tier": t, "price_per_million": PRICE_PER_M[t],
+    if free:
+        extra = f"; {free_left:,} of the {FREE_MONTHLY:,} free characters are left this month"
+    elif plan() == "free":
+        extra = "; HD voices are not in the free tier"
+    else:
+        extra = "; Standard plan, billed from the first character"
+    msg = f"Sends about {chars:,} characters to Azure ({price} at list price{extra})."
+    return {"chars": chars, "usd": usd, "tier": t, "plan": plan(), "price_per_million": PRICE_PER_M[t],
             "month_used": used, "free_left": free_left, "confirm_limit": limit,
             "needs_confirm": limit > 0 and chars > limit, "message": msg}
 
 
 def state() -> dict:
-    return {"month": _month(), "month_used": month_used(), "free_monthly": FREE_MONTHLY,
+    return {"month": _month(), "month_used": month_used(), "free_monthly": FREE_MONTHLY, "plan": plan(),
             "confirm_limit": confirm_limit(), "prices": PRICE_PER_M}

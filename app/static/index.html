@@ -166,9 +166,10 @@
 
     <div class="pane" data-pane="general">
     <h3>Azure AI Speech <span class="badge cloud">Cloud</span></h3>
-    <p class="hint">Stored in Windows Credential Manager on this PC only. The key is never written to a file and never leaves this PC except to Azure.</p>
+    <p class="hint">Optional. Until a key is saved, Azure is not shown anywhere in the app and nothing is sent to it. Stored in Windows Credential Manager on this PC only. The key is never written to a file and never leaves this PC except to Azure.</p>
     <div class="field"><label for="azKey">Key</label><input id="azKey" type="password" autocomplete="off" placeholder="Paste Key 1"></div>
     <div class="field"><label for="azRegion">Region</label><input id="azRegion" type="text" autocomplete="off" placeholder="for example eastus"></div>
+    <div class="field"><label for="azPlan">Plan</label><select id="azPlan"><option value="standard">Standard (S0, pay as you go)</option><option value="free">Free (F0, 500,000 characters a month)</option></select></div>
     <div class="row">
       <button type="button" id="azSave" class="btn primary">Save</button>
       <button type="button" id="azTest" class="btn">Test connection</button>
@@ -219,6 +220,21 @@
     <div class="pane" data-pane="voices" hidden>
       <p class="hint">Untick a voice to hide it. A hidden voice is not offered anywhere and cannot be used, by the app or by the command line, until you tick it again. This choice is kept on this PC and is not part of a share zip.</p>
       <div id="voiceToggles"></div>
+      <div id="azVoices" class="az-voices" hidden>
+        <h3>More Azure voices</h3>
+        <p class="hint">Pick extra voices from Azure's own list for your region. Loading the list sends no text and uses no billed characters. Picked voices are kept on this PC only.</p>
+        <div class="row"><button type="button" id="azVoicesLoad" class="btn">Load Azure's voice list</button></div>
+        <div id="azVoicesBox" hidden>
+          <div class="h-filters">
+            <input id="azvQ" type="search" placeholder="Search name or accent" aria-label="Search Azure voices">
+            <select id="azvLang" aria-label="Language"><option value="en">English, every accent</option><option value="">Every language</option></select>
+            <select id="azvShow" aria-label="Show"><option value="">All</option><option value="added">Picked only</option></select>
+          </div>
+          <div id="azvList" class="azv-list"></div>
+          <div class="row"><button type="button" id="azVoicesSave" class="btn primary">Save voices</button></div>
+        </div>
+        <p id="azVoicesMsg" class="hint"></p>
+      </div>
       <div class="row end"><button type="button" id="voicesAll" class="btn">Show every voice</button></div>
       <p id="voicesMsg" class="hint"></p>
     </div>

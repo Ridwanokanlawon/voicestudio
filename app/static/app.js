@@ -772,12 +772,56 @@ $("mcpTest").onclick = async () => {
 async function loadCloud() {
   try {
     const u = await api("/api/cloud/usage");
-    $("cloudUse").textContent = `This month this app has sent ${u.month_used.toLocaleString()} characters to Azure ` +
-      `(${Math.max(0, u.free_monthly - u.month_used).toLocaleString()} of the ${u.free_monthly.toLocaleString()} free neural characters left). ` +
+    const sent = `This month this app has sent ${u.month_used.toLocaleString()} characters to Azure`;
+    const cost = (u.month_used * u.prices.neural / 1e6);
+    $("cloudUse").textContent = (u.plan === "free"
+      ? `${sent} (${Math.max(0, u.free_monthly - u.month_used).toLocaleString()} of the ${u.free_monthly.toLocaleString()} free neural characters left). `
+      : `${sent} (about $${cost.toFixed(2)} at the neural list price; the Standard plan bills from the first character). `) +
       `List prices: $${u.prices.neural} per million characters, $${u.prices.hd} for HD voices. Counted on this PC only; your Azure bill is the final word.`;
     $("cloudLimit").value = u.confirm_limit;
   } catch (e) { $("cloudUse").textContent = e.message; }
 }
+$("azPlan").onchange = async () => {
+  try { await api("/api/cloud/plan", { body: { plan: $("azPlan").value } }); S.plan = $("azPlan").value; loadCloud(); runEstimate();
+    azMsg($("azPlan").value === "free" ? "Plan saved: Free. Estimates count down the 500,000 free characters." : "Plan saved: Standard. Estimates show the full cost.");
+  } catch (e) { azMsg(e.message); }
+};
+
+// More Azure voices (Settings, Voices)
+const AZV = { rows: [], picked: new Set() };
+const azvMsg = (t) => { $("azVoicesMsg").textContent = t; };
+function drawAzv() {
+  const q = $("azvQ").value.trim().toLowerCase(), lang = $("azvLang").value, only = $("azvShow").value === "added";
+  const rows = AZV.rows.filter((v) => (!lang || v.lang.toLowerCase().startsWith(lang)) && (!only || AZV.picked.has(v.id))
+    && (!q || `${v.label} ${v.note} ${v.name}`.toLowerCase().includes(q)));
+  const box = $("azvList"); box.replaceChildren();
+  for (const v of rows.slice(0, 150)) {
+    const cb = el("input", { type: "checkbox", value: v.id });
+    cb.checked = v.builtin || AZV.picked.has(v.id); cb.disabled = v.builtin;
+    cb.onchange = () => { if (cb.checked) AZV.picked.add(v.id); else AZV.picked.delete(v.id); azvMsg(`${AZV.picked.size} picked. Save to keep them.`); };
+    box.append(el("label", {}, cb, el("span", { text: v.label }), el("small", { text: (v.builtin ? "built in, " : "") + v.note })));
+  }
+  if (rows.length > 150) box.append(el("p", { class: "hint", text: `Showing 150 of ${rows.length}. Search to narrow the list.` }));
+  if (!rows.length) box.append(el("p", { class: "hint", text: "No voice matches." }));
+}
+$("azVoicesLoad").onclick = async () => {
+  azvMsg("Loading Azure's voice list");
+  try {
+    const r = await api("/api/azure/voices");
+    AZV.rows = r.voices; AZV.picked = new Set(r.added);
+    $("azVoicesBox").hidden = false; drawAzv();
+    azvMsg(`${r.voices.length} voices in your region. ${r.added.length} picked.`);
+  } catch (e) { azvMsg(e.message); }
+};
+for (const id of ["azvQ", "azvLang", "azvShow"]) $(id).oninput = drawAzv;
+$("azVoicesSave").onclick = async () => {
+  try {
+    const r = await api("/api/azure/voices", { body: { ids: [...AZV.picked] } });
+    azvMsg(`Saved. ${r.count} extra Azure voice${r.count === 1 ? "" : "s"} now in the voice list.`);
+    await refresh(); renderVoiceToggles();
+  } catch (e) { azvMsg(e.message); }
+};
+
 $("cloudLimitSave").onclick = async () => {
   try { const r = await api("/api/cloud/settings", { body: { value: Math.max(0, parseInt($("cloudLimit").value || "0", 10)) } });
     $("cloudLimit").value = r.confirm_limit;
@@ -1173,7 +1217,11 @@ $("packInstall").onclick = async () => {
 /* ---------- startup ---------- */
 async function refresh() {
   const st = await api("/api/state");
-  S.engines = st.engines; S.cloudGap = st.cloud_gap;
+  // A cloud engine without a key is left out everywhere, so a PC without Azure never sees it.
+  S.allEngines = st.engines;
+  S.engines = st.engines.filter((e) => !(e.kind === "cloud" && e.status.state === "unconfigured"));
+  S.azureOn = st.azure.configured; S.plan = (st.cloud_usage || {}).plan || "standard";
+  $("azPlan").value = S.plan; $("azVoices").hidden = !st.azure.configured;
   if (!S.engine || !S.engines.find((e) => e.id === S.engine)) {
     const saved = store.get("vs-engine"); S.engine = (S.engines.find((e) => e.id === saved) || S.engines[0] || {}).id;
   }

@@ -1485,6 +1485,55 @@ def cloud_settings(b: LimitBody):
     return cloudcost.state() | {"confirm_limit": cloudcost.set_confirm_limit(b.value)}
 
 
+class PlanBody(BaseModel):
+    plan: str
+
+
+@app.post("/api/cloud/plan")
+def cloud_plan(b: PlanBody):
+    try:
+        cloudcost.set_plan(b.plan)
+    except ValueError as e:
+        fail(400, str(e))
+    return cloudcost.state()
+
+
+_azure_catalog = {"at": 0.0, "rows": []}
+
+
+@app.get("/api/azure/voices")
+def azure_voices(refresh: bool = False):
+    """Azure's voice list for this region (fetched at most once an hour unless asked), with the voices
+    already added marked. Fetching the list sends no text and uses no billed characters."""
+    from .engines import azure_engine
+    if refresh or not _azure_catalog["rows"] or time.time() - _azure_catalog["at"] > 3600:
+        cloud_gate()
+        _last_cloud["t"] = time.time()
+        try:
+            _azure_catalog.update(rows=engines.get("azure").catalog(), at=time.time())
+        except EngineError as e:
+            fail(400, str(e))
+    added = {r["id"] for r in azure_engine.added_voices()}
+    return {"voices": [dict(v, added=v["id"] in added) for v in _azure_catalog["rows"]], "added": sorted(added)}
+
+
+class AzureVoicesBody(BaseModel):
+    ids: list[str] = []
+
+
+@app.post("/api/azure/voices")
+def azure_voices_save(b: AzureVoicesBody):
+    """Keep these voices from Azure's list (on top of the built-in ten). Only voices from the fetched list are kept."""
+    from .engines import azure_engine
+    if not _azure_catalog["rows"]:
+        fail(409, "Load Azure's voice list first.")
+    by_id = {v["id"]: v for v in _azure_catalog["rows"] if not v["builtin"]}
+    keep = [by_id[i] for i in dict.fromkeys(b.ids) if i in by_id][:200]
+    rows = [{k: v[k] for k in ("id", "name", "label", "lang", "note", "plain")} for v in keep]
+    settings.set_prefs(azure_voices=rows)
+    return {"added": [r["id"] for r in rows], "count": len(rows)}
+
+
 @app.get("/api/housekeeping")
 def housekeeping_list(keep: Optional[int] = None):
     return housekeeping.candidates(keep)

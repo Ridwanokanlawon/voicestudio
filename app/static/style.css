@@ -207,3 +207,8 @@ dialog.wide { width: min(720px, calc(100vw - 32px)); }
 .h-row.gone { opacity: .6; }
 .h-pager { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
 .h-pager #hPer { margin-left: auto; }
+
+.az-voices { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 12px; }
+.azv-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px; max-height: 340px; overflow: auto; margin-bottom: 10px; }
+.azv-list label { display: grid; grid-template-columns: auto 1fr; column-gap: 8px; align-items: center; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font-size: 13px; }
+.azv-list label small { grid-column: 2; color: var(--muted); font-size: 11.5px; }
