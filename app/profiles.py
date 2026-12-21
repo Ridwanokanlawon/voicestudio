@@ -88,6 +88,7 @@ def check_upload(wav_bytes: bytes):
 #   ref_cb.wav  the cleanest 10 seconds of one take, for Chatterbox, which only listens to the first
 #               10 seconds of what it is given (and to the first 6 most of all)
 MAX_TAKES = 4
+FORMAT = 2              # raise when the way ref.wav / ref_cb.wav are made changes, so profiles are redone
 CB_WINDOW_S = 10.0
 OV_MAX_S = 90.0
 SAMPLE_TEXT = ("Here is a short test of this voice profile. If it sounds like the real voice, "
@@ -125,12 +126,13 @@ def best_window(a, sr, seconds=CB_WINDOW_S):
     voiced = db > thr
     clip = np.abs(a) >= 0.985
     w = int(seconds / 0.02)
+    full = min(w, db.size)                  # a take of 10 seconds or more always gives a full 10 seconds
     onsets = [0] + [i for i in range(1, db.size) if voiced[i] and not voiced[max(0, i - 8):i].any()]
     best = None
     for s0 in onsets:
         e0 = min(db.size, s0 + w)
         seg = voiced[s0:e0]
-        if seg.size < min(w, db.size) * 0.6:
+        if seg.size < full - 5:             # shorter stretches near the end give the engine less to go on
             continue
         gap = run = 0
         for v in seg:
@@ -183,7 +185,7 @@ def rebuild(pid):
     for old in d.glob("sample_*.wav"):                     # samples were made from the old recording
         old.unlink(missing_ok=True)
     p = get(pid)
-    p.update(takes=info, duration=round(sum(t["duration"] for t in info), 1),
+    p.update(takes=info, duration=round(sum(t["duration"] for t in info), 1), format=FORMAT,
              chatterbox={"take": best[1], "start": best[3], "end": best[4], **best[5]},
              updated=datetime.datetime.now().isoformat(timespec="seconds"))
     (d / "profile.json").write_text(json.dumps(p, indent=2), encoding="utf-8")
@@ -259,6 +261,11 @@ def all_profiles():
         for d in DIR.iterdir():
             try:
                 p = json.loads((d / "profile.json").read_text(encoding="utf-8"))
+                if p.get("format") != FORMAT and PID.match(d.name):
+                    try:
+                        p = rebuild(d.name)           # made the old way: redo it so the list shows what engines get
+                    except Exception:
+                        pass
                 p.setdefault("takes", [{"n": 1, "duration": p.get("duration", 0), "score": None}])
                 p["samples"] = sorted(f.stem.split("_", 1)[1] for f in d.glob("sample_*.wav"))
                 out.append(p)
@@ -277,7 +284,8 @@ def ref_path(pid, engine_id=None):
     """The file an engine should read: the best 10 seconds for Chatterbox, every take for the rest."""
     d = DIR / pid
     get(pid)
-    if not (d / "takes").exists() or (engine_id == "chatterbox" and not (d / "ref_cb.wav").exists()):
+    if (not (d / "takes").exists() or get(pid).get("format") != FORMAT
+            or (engine_id == "chatterbox" and not (d / "ref_cb.wav").exists())):
         try:
             rebuild(pid)                              # profiles saved before takes existed
         except Exception:
